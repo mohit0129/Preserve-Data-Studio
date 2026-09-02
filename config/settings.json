@@ -1,0 +1,13 @@
+{
+  "defaultDestinationDirectory": "C:\\PreserveData_Backups",
+  "themeId": 0,
+  "languageCode": "en",
+  "defaultCompressionLevel": 4,
+  "threadPoolCores": 0,
+  "verifyChecksumsAfterRestore": true,
+  "enableSoundNotifications": true,
+  "autoRegisterShellAssociation": true,
+  "autoCheckUpdatesOnStartup": true,
+  "updateChannel": 0,
+  "lastUpdateCheckIso": "2026-09-02T07:15:46Z"
+}
