@@ -17,6 +17,7 @@ include_directories(
 set(SOURCES
     src/main.cpp
     src/ui/AppUI.cpp
+    src/ui/Localization.cpp
     src/engine/CryptoHash.cpp
     src/engine/Compressor.cpp
     src/engine/Catalog.cpp
@@ -27,6 +28,10 @@ set(SOURCES
     src/engine/TaskScheduler.cpp
     src/engine/ShellAssociation.cpp
     src/engine/RangeCoder.cpp
+    src/engine/LzmaEngine.cpp
+    src/engine/FastCDC.cpp
+    src/engine/DeltaEngine.cpp
+    src/engine/FormatFilter.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
@@ -51,6 +56,7 @@ target_link_libraries(PreserveDataStudio
     ole32
     user32
     gdi32
+    gdiplus
     comctl32
     advapi32
 )
