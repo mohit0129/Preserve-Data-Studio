@@ -1,6 +1,6 @@
 @echo off
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-cd /d "C:\Users\mohit\.gemini\antigravity-ide\scratch\Preserve-Data"
+cd /d "%~dp0"
 
 cl /nologo /std:c++20 /EHsc /O2 /MD /W3 /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS ^
    tests\test_engine.cpp ^
