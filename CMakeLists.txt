@@ -25,6 +25,7 @@ set(ENGINE_SOURCES
     src/engine/TaskScheduler.cpp
     src/engine/ShellAssociation.cpp
     src/engine/SystemTools.cpp
+    src/engine/SystemImageEngine.cpp
     src/engine/RangeCoder.cpp
     src/engine/LzmaEngine.cpp
     src/engine/FastCDC.cpp

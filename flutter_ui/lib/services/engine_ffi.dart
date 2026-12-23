@@ -152,6 +152,7 @@ class EngineBridge {
   late final _IntStrDart _deleteProfile;
   late final _IntStrDart _runProfile;
   late final _StrVoidDart _getActivityLogJson;
+  late final _StrVoidDart _getBackupStatsJson;
   late final _VoidVoidDart _clearActivityLog;
   late final _SaveFileDlgDart _selectSaveFileDialog;
   late final _IntVoidDart _toolIsElevated;
@@ -168,6 +169,16 @@ class EngineBridge {
   late final _StrIntDart _toolQueryWmiExJson;
   late final _StrStrDart _toolPxeControlJson;
   late final _StrIntDart _toolGetLogsJson;
+  late final _IntStrDart _sysImgIsSystemImage;
+  late final _StrVoidDart _sysImgDisksJson;
+  late final _StrVoidDart _sysImgPlanJson;
+  late final _StrStrStrDart _sysImgReadManifestJson;
+  late final _StrStrStrDart _sysImgVerifyJson;
+  late final _StrStrDart _sysImgStartBackupJson;
+  late final _StrStrDart _sysImgStartRestoreJson;
+  late final _StrVoidDart _sysImgProgressJson;
+  late final _VoidVoidDart _sysImgCancel;
+  late final _VoidVoidDart _sysImgReset;
 
   EngineBridge._() {
     _lib = _openEngineLibrary();
@@ -249,6 +260,8 @@ class EngineBridge {
         _lib.lookupFunction<_IntStrNative, _IntStrDart>('pds_run_profile');
     _getActivityLogJson = _lib.lookupFunction<_StrVoidNative, _StrVoidDart>(
         'pds_get_activity_log_json');
+    _getBackupStatsJson = _lib.lookupFunction<_StrVoidNative, _StrVoidDart>(
+        'pds_get_backup_stats_json');
     _clearActivityLog = _lib.lookupFunction<_VoidVoidNative, _VoidVoidDart>(
         'pds_clear_activity_log');
     _selectSaveFileDialog =
@@ -291,6 +304,26 @@ class EngineBridge {
             'pds_tool_pxe_control_json');
     _toolGetLogsJson = _lib
         .lookupFunction<_StrIntNative, _StrIntDart>('pds_tool_get_logs_json');
+    _sysImgIsSystemImage = _lib
+        .lookupFunction<_IntStrNative, _IntStrDart>('pds_sysimg_is_system_image');
+    _sysImgDisksJson = _lib
+        .lookupFunction<_StrVoidNative, _StrVoidDart>('pds_sysimg_disks_json');
+    _sysImgPlanJson = _lib
+        .lookupFunction<_StrVoidNative, _StrVoidDart>('pds_sysimg_plan_json');
+    _sysImgReadManifestJson = _lib.lookupFunction<_StrStrStrNative, _StrStrStrDart>(
+        'pds_sysimg_read_manifest_json');
+    _sysImgVerifyJson = _lib.lookupFunction<_StrStrStrNative, _StrStrStrDart>(
+        'pds_sysimg_verify_json');
+    _sysImgStartBackupJson = _lib.lookupFunction<_StrStrNative, _StrStrDart>(
+        'pds_sysimg_start_backup_json');
+    _sysImgStartRestoreJson = _lib.lookupFunction<_StrStrNative, _StrStrDart>(
+        'pds_sysimg_start_restore_json');
+    _sysImgProgressJson = _lib.lookupFunction<_StrVoidNative, _StrVoidDart>(
+        'pds_sysimg_progress_json');
+    _sysImgCancel = _lib
+        .lookupFunction<_VoidVoidNative, _VoidVoidDart>('pds_sysimg_cancel');
+    _sysImgReset = _lib
+        .lookupFunction<_VoidVoidNative, _VoidVoidDart>('pds_sysimg_reset');
   }
 
   Pointer<Uint8> _toNativeUtf8(String value) {
@@ -672,6 +705,12 @@ class EngineBridge {
         .toList();
   }
 
+  BackupStatsData getBackupStats() {
+    final raw = _consumeNativeString(_getBackupStatsJson());
+    if (raw.isEmpty) return const BackupStatsData();
+    return BackupStatsData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
   void clearActivityLog() => _clearActivityLog();
 
   String selectSaveFile(
@@ -851,6 +890,122 @@ class EngineBridge {
     if (raw.isEmpty) return const CombinedLogsData();
     return CombinedLogsData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
   }
+
+  // ---------------------------------------------------------------------------
+  // System / Disk / Partition Block-Level Imaging (PDSYS01 + Live VSS)
+  // ---------------------------------------------------------------------------
+  bool isSystemImageFile(String path) {
+    final p = _toNativeUtf8(path);
+    try {
+      return _sysImgIsSystemImage(p) != 0;
+    } finally {
+      _free(p.cast());
+    }
+  }
+
+  Future<List<SystemDiskData>> getSystemDisksAsync() async {
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final raw = bridge._consumeNativeString(bridge._sysImgDisksJson());
+      if (raw.isEmpty) return const <SystemDiskData>[];
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => SystemDiskData.fromJson(e as Map<String, dynamic>))
+          .toList();
+    });
+  }
+
+  Future<SystemBackupPlanData> getSystemBackupPlanAsync() async {
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final raw = bridge._consumeNativeString(bridge._sysImgPlanJson());
+      if (raw.isEmpty) return const SystemBackupPlanData();
+      return SystemBackupPlanData.fromJson(
+          jsonDecode(raw) as Map<String, dynamic>);
+    });
+  }
+
+  Future<SystemImageManifestData> readSystemImageManifestAsync(
+      String path, String password) async {
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final p = bridge._toNativeUtf8(path);
+      final pw = bridge._toNativeUtf8(password);
+      try {
+        final raw = bridge
+            ._consumeNativeString(bridge._sysImgReadManifestJson(p, pw));
+        if (raw.isEmpty) return const SystemImageManifestData();
+        return SystemImageManifestData.fromJson(
+            jsonDecode(raw) as Map<String, dynamic>);
+      } finally {
+        bridge._free(p.cast());
+        bridge._free(pw.cast());
+      }
+    });
+  }
+
+  Future<SystemImageVerifyData> verifySystemImageAsync(
+      String path, String password) async {
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final p = bridge._toNativeUtf8(path);
+      final pw = bridge._toNativeUtf8(password);
+      try {
+        final raw =
+            bridge._consumeNativeString(bridge._sysImgVerifyJson(p, pw));
+        if (raw.isEmpty) return const SystemImageVerifyData();
+        return SystemImageVerifyData.fromJson(
+            jsonDecode(raw) as Map<String, dynamic>);
+      } finally {
+        bridge._free(p.cast());
+        bridge._free(pw.cast());
+      }
+    });
+  }
+
+  Future<Map<String, dynamic>> startSystemImageBackupAsync(
+      Map<String, dynamic> req) async {
+    final body = jsonEncode(req);
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final p = bridge._toNativeUtf8(body);
+      try {
+        final raw =
+            bridge._consumeNativeString(bridge._sysImgStartBackupJson(p));
+        if (raw.isEmpty) return const <String, dynamic>{'success': false};
+        return jsonDecode(raw) as Map<String, dynamic>;
+      } finally {
+        bridge._free(p.cast());
+      }
+    });
+  }
+
+  Future<Map<String, dynamic>> startSystemImageRestoreAsync(
+      Map<String, dynamic> req) async {
+    final body = jsonEncode(req);
+    return Isolate.run(() {
+      final bridge = EngineBridge.instance;
+      final p = bridge._toNativeUtf8(body);
+      try {
+        final raw =
+            bridge._consumeNativeString(bridge._sysImgStartRestoreJson(p));
+        if (raw.isEmpty) return const <String, dynamic>{'success': false};
+        return jsonDecode(raw) as Map<String, dynamic>;
+      } finally {
+        bridge._free(p.cast());
+      }
+    });
+  }
+
+  SystemImageProgressData getSystemImageProgress() {
+    final raw = _consumeNativeString(_sysImgProgressJson());
+    if (raw.isEmpty) return const SystemImageProgressData();
+    return SystemImageProgressData.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  void cancelSystemImageJob() => _sysImgCancel();
+  void resetSystemImageProgress() => _sysImgReset();
 }
 
 class WindowService {

@@ -4,6 +4,8 @@ import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 
+enum _BackupWizardMode { system, diskPartition, file }
+
 class BackupWizardView extends StatefulWidget {
   final AppController controller;
   const BackupWizardView({super.key, required this.controller});
@@ -13,11 +15,13 @@ class BackupWizardView extends StatefulWidget {
 }
 
 class _BackupWizardViewState extends State<BackupWizardView> {
+  _BackupWizardMode _mode = _BackupWizardMode.file;
   late final TextEditingController _filterCtrl;
   late final TextEditingController _profileNameCtrl;
   late final TextEditingController _destCtrl;
   late final TextEditingController _excludeCtrl;
   late final TextEditingController _passCtrl;
+  final Set<String> _selectedRawPartKeys = {}; // "<disk>:<part>"
   bool _showAllLevelCompare = false;
 
   @override
@@ -50,6 +54,501 @@ class _BackupWizardViewState extends State<BackupWizardView> {
     super.dispose();
   }
 
+  void _selectMode(_BackupWizardMode mode) {
+    final ctrl = widget.controller;
+    setState(() => _mode = mode);
+    if (mode == _BackupWizardMode.system) {
+      if (ctrl.systemBackupPlan == null && !ctrl.isLoadingSystemPlan) {
+        ctrl.loadSystemBackupPlan();
+      }
+      final sysLetters = ctrl.connectedDrives
+          .where((d) => d.isSystemDrive)
+          .map((d) => d.driveLetter.toLowerCase())
+          .toSet();
+      for (final root in ctrl.diskRoots) {
+        final letter = root.fullPath.length >= 2
+            ? root.fullPath.substring(0, 2).toLowerCase()
+            : root.fullPath.toLowerCase();
+        ctrl.setDiskNodeSelected(root, sysLetters.contains(letter));
+      }
+      if (_profileNameCtrl.text == 'My Backup' ||
+          _profileNameCtrl.text == 'Disk Partition Backup') {
+        _profileNameCtrl.text = 'System Backup';
+        ctrl.wizardProfileName = 'System Backup';
+      }
+    } else if (mode == _BackupWizardMode.diskPartition) {
+      if (ctrl.systemDisks.isEmpty && !ctrl.isLoadingSystemDisks) {
+        ctrl.loadSystemDisks();
+      }
+      if (_profileNameCtrl.text == 'My Backup' ||
+          _profileNameCtrl.text == 'System Backup') {
+        _profileNameCtrl.text = 'Disk Partition Backup';
+        ctrl.wizardProfileName = 'Disk Partition Backup';
+      }
+    } else {
+      if (_profileNameCtrl.text == 'System Backup' ||
+          _profileNameCtrl.text == 'Disk Partition Backup') {
+        _profileNameCtrl.text = 'My Backup';
+        ctrl.wizardProfileName = 'My Backup';
+      }
+    }
+  }
+
+  void _startBackupForMode(AppController ctrl) {
+    if (_mode == _BackupWizardMode.file) {
+      ctrl.startBackupJob();
+      return;
+    }
+    final baseDir = _destCtrl.text.trim();
+    if (baseDir.isEmpty) {
+      ctrl.showToast('Please specify a destination vault directory.',
+          isError: true);
+      return;
+    }
+    final rawName = _profileNameCtrl.text.trim().isEmpty
+        ? (_mode == _BackupWizardMode.system
+            ? 'System_Backup'
+            : 'Disk_Partition_Backup')
+        : _profileNameCtrl.text
+            .trim()
+            .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final stamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(':', '')
+        .replaceAll('-', '')
+        .split('.')
+        .first;
+    final sep = baseDir.endsWith('\\') || baseDir.endsWith('/') ? '' : '\\';
+    final outPath = '$baseDir$sep${rawName}_$stamp.pdi';
+
+    if (_mode == _BackupWizardMode.system) {
+      ctrl.startSystemImageBackup(
+        mode: 'system',
+        outputPath: outPath,
+        profileName: _profileNameCtrl.text.trim(),
+        compressionLevel: ctrl.wizardCompression,
+        encrypt: ctrl.wizardEncrypt,
+        password: _passCtrl.text,
+      );
+      return;
+    }
+
+    // Disk/Partition block-level backup
+    if (_selectedRawPartKeys.isEmpty) {
+      ctrl.showToast(
+          'Select at least one disk or partition to create a block-level image.',
+          isError: true);
+      return;
+    }
+    final byDisk = <int, List<int>>{};
+    for (final key in _selectedRawPartKeys) {
+      final parts = key.split(':');
+      if (parts.length == 2) {
+        final dNum = int.tryParse(parts[0]) ?? 0;
+        final pNum = int.tryParse(parts[1]) ?? 0;
+        byDisk.putIfAbsent(dNum, () => []).add(pNum);
+      }
+    }
+    final targetDisk = byDisk.keys.first;
+    final selectedParts = byDisk[targetDisk] ?? const [];
+    ctrl.startSystemImageBackup(
+      mode: 'partition',
+      diskNumber: targetDisk,
+      partitionNumbers: selectedParts,
+      outputPath: outPath,
+      profileName: _profileNameCtrl.text.trim(),
+      compressionLevel: ctrl.wizardCompression,
+      encrypt: ctrl.wizardEncrypt,
+      password: _passCtrl.text,
+    );
+  }
+
+  Widget _buildModeSelector(AppPalette pal) {
+    return Row(
+      children: [
+        Expanded(
+          child: _BackupModeCard(
+            key: const Key('backup_mode_system'),
+            icon: Icons.laptop_windows_rounded,
+            title: 'System Backup',
+            subtitle: 'Back up currently running Windows to an image file',
+            selected: _mode == _BackupWizardMode.system,
+            accentColor: pal.accent,
+            pal: pal,
+            onTap: () => _selectMode(_BackupWizardMode.system),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _BackupModeCard(
+            key: const Key('backup_mode_disk'),
+            icon: Icons.storage_rounded,
+            title: 'Disk/Partition Backup',
+            subtitle: 'Back up disks or partitions to an image file',
+            selected: _mode == _BackupWizardMode.diskPartition,
+            accentColor: pal.brandTeal,
+            pal: pal,
+            onTap: () => _selectMode(_BackupWizardMode.diskPartition),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _BackupModeCard(
+            key: const Key('backup_mode_file'),
+            icon: Icons.folder_copy_rounded,
+            title: 'File Backup',
+            subtitle: 'Back up files and folders to an image file',
+            selected: _mode == _BackupWizardMode.file,
+            accentColor: pal.success,
+            pal: pal,
+            onTap: () => _selectMode(_BackupWizardMode.file),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSystemBackupSource(AppController ctrl, AppPalette pal) {
+    final plan = ctrl.systemBackupPlan;
+    final realParts = plan?.systemPartitions ?? const <SystemPartitionData>[];
+    final sysDrives =
+        ctrl.connectedDrives.where((d) => d.isSystemDrive).toList();
+    final prog = ctrl.sysImgProgress;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: CardTitleRow(
+                icon: Icons.laptop_windows_rounded,
+                title: '1. Currently Running Windows (Auto-Selected)',
+                accentColor: pal.accent,
+                pal: pal,
+              ),
+            ),
+            PillBadge(
+              text: 'PDSYS01 + VSS',
+              bgColor: pal.successSoft,
+              textColor: pal.success,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (plan != null && plan.success)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              '${plan.osCaption}  •  Disk ${plan.osDisk.diskNumber} (${plan.osDisk.partitionStyle})  •  ${realParts.length} boot/OS partition(s)  •  ${formatBytes(plan.totalRawBytes)} raw',
+              style: TextStyle(color: pal.textSecondary, fontSize: 12),
+            ),
+          ),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: pal.windowBg,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: pal.borderSubtle),
+            ),
+            child: ctrl.isLoadingSystemPlan
+                ? Center(child: CircularProgressIndicator(color: pal.accent))
+                : (realParts.isNotEmpty
+                    ? ListView.separated(
+                        itemCount: realParts.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, idx) {
+                          final p = realParts[idx];
+                          final usedPct = p.sizeBytes > 0
+                              ? (p.usedBytes / p.sizeBytes).clamp(0.0, 1.0)
+                              : 0.0;
+                          return Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: pal.cardBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                  color: pal.accent.withValues(alpha: 0.4)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.verified_rounded,
+                                        color: pal.success, size: 17),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Partition ${p.partitionNumber}: ${p.displayName}',
+                                        style: TextStyle(
+                                          color: pal.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    PillBadge(
+                                      text: p.role.toUpperCase(),
+                                      bgColor: pal.accentSoft,
+                                      textColor: pal.accent,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                LinearProgressIndicator(
+                                  value: usedPct,
+                                  color: pal.accent,
+                                  backgroundColor: pal.cardElevated,
+                                  minHeight: 5,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Size: ${formatBytes(p.sizeBytes)}  •  Used: ${formatBytes(p.usedBytes)}  •  Offset: ${formatBytes(p.offsetBytes)}${p.isHidden ? "  •  Hidden/Boot" : ""}',
+                                  style: TextStyle(
+                                      color: pal.textSecondary, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      )
+                    : (sysDrives.isEmpty
+                        ? Center(
+                            child: Text(
+                              'Click Refresh to inspect Windows boot, EFI, MSR, OS, and Recovery partitions.',
+                              style:
+                                  TextStyle(color: pal.textMuted, fontSize: 13),
+                            ),
+                          )
+                        : ListView.separated(
+                            itemCount: sysDrives.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 10),
+                            itemBuilder: (_, idx) {
+                              final d = sysDrives[idx];
+                              return Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: pal.cardBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                      color:
+                                          pal.accent.withValues(alpha: 0.45)),
+                                ),
+                                child: Text(
+                                  '${d.driveLetter} ${d.volumeLabel.isEmpty ? "Windows OS" : d.volumeLabel} (${d.fileSystem}) — ${formatBytes(d.usedBytes)} / ${formatBytes(d.totalBytes)}',
+                                  style: TextStyle(
+                                    color: pal.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                            },
+                          ))),
+          ),
+        ),
+        if (prog.isRunning || prog.statusMessage.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _SystemImageProgressBar(
+              prog: prog, pal: pal, onCancel: ctrl.cancelSystemImageJob),
+        ],
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Captures EFI, MSR, OS (via live VSS snapshot), Recovery, and GPT/MBR layout into a restorable .pdi image.',
+                style: TextStyle(color: pal.textMuted, fontSize: 11.5),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              style: secondaryBtnStyle(pal),
+              onPressed: () {
+                ctrl.rescanConnectedStorage();
+                ctrl.loadSystemBackupPlan();
+                _selectMode(_BackupWizardMode.system);
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: const Text('Refresh'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDiskPartitionSource(AppController ctrl, AppPalette pal) {
+    final rawDisks = ctrl.systemDisks;
+    final prog = ctrl.sysImgProgress;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CardTitleRow(
+          icon: Icons.storage_rounded,
+          title: '1. Select Disks or Partitions to Backup',
+          accentColor: pal.brandTeal,
+          pal: pal,
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            OutlinedButton(
+              style: secondaryBtnStyle(pal),
+              onPressed: () {
+                setState(() {
+                  _selectedRawPartKeys.clear();
+                  for (final d in rawDisks) {
+                    for (final p in d.partitions) {
+                      _selectedRawPartKeys
+                          .add('${d.diskNumber}:${p.partitionNumber}');
+                    }
+                  }
+                });
+              },
+              child: const Text('Select All'),
+            ),
+            OutlinedButton(
+              style: secondaryBtnStyle(pal),
+              onPressed: () => setState(() => _selectedRawPartKeys.clear()),
+              child: const Text('Clear All'),
+            ),
+            OutlinedButton(
+              style: secondaryBtnStyle(pal),
+              onPressed: ctrl.loadSystemDisks,
+              child: const Text('Refresh'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: pal.windowBg,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: pal.borderSubtle),
+            ),
+            child: ctrl.isLoadingSystemDisks
+                ? Center(child: CircularProgressIndicator(color: pal.brandTeal))
+                : (rawDisks.isEmpty
+                    ? Center(
+                        child: Text(
+                          'Click Refresh to enumerate physical disks and partitions (including hidden EFI/Recovery).',
+                          style: TextStyle(color: pal.textMuted, fontSize: 13),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: rawDisks.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, idx) {
+                          final d = rawDisks[idx];
+                          final allChecked = d.partitions.isNotEmpty &&
+                              d.partitions.every((p) => _selectedRawPartKeys
+                                  .contains(
+                                      '${d.diskNumber}:${p.partitionNumber}'));
+                          return Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: pal.cardBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: pal.borderSubtle),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Checkbox(
+                                      value: allChecked,
+                                      activeColor: pal.brandTeal,
+                                      onChanged: (v) {
+                                        setState(() {
+                                          for (final p in d.partitions) {
+                                            final k =
+                                                '${d.diskNumber}:${p.partitionNumber}';
+                                            if (v == true) {
+                                              _selectedRawPartKeys.add(k);
+                                            } else {
+                                              _selectedRawPartKeys.remove(k);
+                                            }
+                                          }
+                                        });
+                                      },
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        'Disk ${d.diskNumber}: ${d.friendlyName} (${d.partitionStyle} • ${formatBytes(d.sizeBytes)})',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: pal.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    if (d.isSystemDisk || d.isBootDisk)
+                                      PillBadge(
+                                        text: 'OS DISK',
+                                        bgColor: pal.accentSoft,
+                                        textColor: pal.accent,
+                                      ),
+                                  ],
+                                ),
+                                for (final p in d.partitions)
+                                  CheckboxListTile(
+                                    dense: true,
+                                    contentPadding:
+                                        const EdgeInsets.only(left: 24),
+                                    activeColor: pal.brandTeal,
+                                    value: _selectedRawPartKeys.contains(
+                                        '${d.diskNumber}:${p.partitionNumber}'),
+                                    onChanged: (v) {
+                                      setState(() {
+                                        final k =
+                                            '${d.diskNumber}:${p.partitionNumber}';
+                                        if (v == true) {
+                                          _selectedRawPartKeys.add(k);
+                                        } else {
+                                          _selectedRawPartKeys.remove(k);
+                                        }
+                                      });
+                                    },
+                                    title: Text(
+                                      'Part ${p.partitionNumber}: ${p.displayName}',
+                                      style: TextStyle(
+                                          color: pal.textPrimary,
+                                          fontSize: 12.5),
+                                    ),
+                                    subtitle: Text(
+                                      '${p.role} • ${formatBytes(p.sizeBytes)} total${p.usedBytes > 0 ? " • ${formatBytes(p.usedBytes)} used" : ""}',
+                                      style: TextStyle(
+                                          color: pal.textMuted, fontSize: 11),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      )),
+          ),
+        ),
+        if (prog.isRunning || prog.statusMessage.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _SystemImageProgressBar(
+              prog: prog, pal: pal, onCancel: ctrl.cancelSystemImageJob),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
@@ -67,15 +566,17 @@ class _BackupWizardViewState extends State<BackupWizardView> {
           PageHeader(
             title: 'Backup Configuration Studio',
             subtitle:
-                'Browse all PC disks & select checkboxes to backup. Zero external dialogs required.',
+                'Choose System Backup, Disk/Partition Backup, or File Backup — clean, fast, and flexible.',
             accentColor: pal.accent,
             pal: pal,
           ),
+          _buildModeSelector(pal),
+          const SizedBox(height: 14),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Left Column: Disk & File Explorer
+                // Left Column: Mode-specific source selector
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.all(18),
@@ -84,7 +585,11 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: pal.borderSubtle),
                     ),
-                    child: Column(
+                    child: _mode == _BackupWizardMode.system
+                        ? _buildSystemBackupSource(ctrl, pal)
+                        : (_mode == _BackupWizardMode.diskPartition
+                            ? _buildDiskPartitionSource(ctrl, pal)
+                            : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         CardTitleRow(
@@ -205,7 +710,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                             textColor: pal.success,
                           ),
                       ],
-                    ),
+                    )),
                   ),
                 ),
 
@@ -499,9 +1004,15 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                 height: 42,
                 child: ElevatedButton.icon(
                   style: successBtnStyle(pal),
-                  onPressed: ctrl.startBackupJob,
+                  onPressed: ctrl.sysImgProgress.isRunning
+                      ? null
+                      : () => _startBackupForMode(ctrl),
                   icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                  label: const Text('START BACKUP NOW'),
+                  label: Text(_mode == _BackupWizardMode.system
+                      ? 'START SYSTEM BACKUP'
+                      : (_mode == _BackupWizardMode.diskPartition
+                          ? 'START DISK BACKUP'
+                          : 'START BACKUP NOW')),
                 ),
               ),
               const SizedBox(width: 14),
@@ -1153,4 +1664,181 @@ class _DataMixBar extends StatelessWidget {
           Text(text, style: TextStyle(color: pal.textMuted, fontSize: 10.5)),
         ],
       );
+}
+
+class _BackupModeCard extends StatefulWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final Color accentColor;
+  final AppPalette pal;
+  final VoidCallback onTap;
+
+  const _BackupModeCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.accentColor,
+    required this.pal,
+    required this.onTap,
+  });
+
+  @override
+  State<_BackupModeCard> createState() => _BackupModeCardState();
+}
+
+class _BackupModeCardState extends State<_BackupModeCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = widget.pal;
+    final active = widget.selected;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedScale(
+        scale: _hovered && !active ? 1.01 : 1.0,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: active
+                    ? widget.accentColor.withValues(alpha: 0.12)
+                    : (_hovered ? pal.cardElevated : pal.cardBg),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: active
+                      ? widget.accentColor.withValues(alpha: 0.75)
+                      : (_hovered
+                          ? widget.accentColor.withValues(alpha: 0.4)
+                          : pal.borderSubtle),
+                  width: active ? 1.6 : 1,
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        widget.icon,
+                        size: 18,
+                        color: active ? widget.accentColor : pal.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: active
+                                ? pal.textPrimary
+                                : pal.textPrimary.withValues(alpha: 0.9),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    widget.subtitle,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: active ? pal.textPrimary : pal.textMuted,
+                      fontSize: 12,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SystemImageProgressBar extends StatelessWidget {
+  final SystemImageProgressData prog;
+  final AppPalette pal;
+  final VoidCallback onCancel;
+
+  const _SystemImageProgressBar({
+    required this.prog,
+    required this.pal,
+    required this.onCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: pal.cardElevated,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+            color: (prog.isFinished && !prog.isSuccess
+                    ? pal.danger
+                    : pal.accent)
+                .withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  prog.statusMessage.isNotEmpty
+                      ? prog.statusMessage
+                      : '${prog.operationName} (${(prog.percent * 100).toStringAsFixed(1)}%)',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: pal.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (prog.isRunning)
+                TextButton(
+                  onPressed: onCancel,
+                  child: const Text('Cancel'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: prog.percent.clamp(0.0, 1.0),
+            color: prog.isFinished && !prog.isSuccess ? pal.danger : pal.accent,
+            backgroundColor: pal.windowBg,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${(prog.percent * 100).toStringAsFixed(1)}%  •  Read: ${formatBytes(prog.bytesRead)}  •  Stored: ${formatBytes(prog.bytesWritten)}  •  Zero-skipped: ${formatBytes(prog.skippedZeroBytes)}  •  ${prog.speedMBs.toStringAsFixed(1)} MB/s',
+            style: TextStyle(color: pal.textMuted, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
 }

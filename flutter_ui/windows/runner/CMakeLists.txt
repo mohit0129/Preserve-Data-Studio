@@ -47,7 +47,7 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
     "$<TARGET_FILE:PreserveDataGuard>"
     "$<TARGET_FILE_DIR:${BINARY_NAME}>/PreserveDataGuard.exe"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_SOURCE_DIR}/../../ExtData.json"
+    "${CMAKE_SOURCE_DIR}/../../app_info/ExtData.json"
     "$<TARGET_FILE_DIR:${BINARY_NAME}>/ExtData.json"
   COMMENT "Copying preserve_engine.dll, PreserveDataGuard.exe, and ExtData.json next to ${BINARY_NAME}"
 )

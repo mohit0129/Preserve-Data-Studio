@@ -237,7 +237,9 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                       'assets/images/Preserve.png',
                       width: 24,
                       height: 24,
-                      filterQuality: FilterQuality.high,
+                      cacheWidth: 72,
+                      cacheHeight: 72,
+                      filterQuality: FilterQuality.medium,
                     ),
                     const SizedBox(width: 10),
                     Text(

@@ -17,6 +17,9 @@ import 'ui/widgets/toast_banner.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  // Cap Flutter image cache (default is 100 MiB) to keep desktop RAM lean
+  PaintingBinding.instance.imageCache.maximumSize = 32;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 8 * 1024 * 1024;
   runApp(PreserveDataStudioApp(startupArgs: args));
 }
 
@@ -31,6 +34,7 @@ class PreserveDataStudioApp extends StatefulWidget {
 class _PreserveDataStudioAppState extends State<PreserveDataStudioApp> {
   final AppController _controller = AppController();
   bool _initialized = false;
+  String? _initError;
 
   @override
   void initState() {
@@ -38,6 +42,10 @@ class _PreserveDataStudioAppState extends State<PreserveDataStudioApp> {
     _controller.initialize(widget.startupArgs).then((_) {
       if (mounted) {
         setState(() => _initialized = true);
+      }
+    }).catchError((Object err) {
+      if (mounted) {
+        setState(() => _initError = err.toString());
       }
     });
   }
@@ -61,6 +69,7 @@ class _PreserveDataStudioAppState extends State<PreserveDataStudioApp> {
           home: _MainShell(
             controller: _controller,
             initialized: _initialized,
+            initError: _initError,
           ),
         );
       },
@@ -71,10 +80,12 @@ class _PreserveDataStudioAppState extends State<PreserveDataStudioApp> {
 class _MainShell extends StatelessWidget {
   final AppController controller;
   final bool initialized;
+  final String? initError;
 
   const _MainShell({
     required this.controller,
     required this.initialized,
+    this.initError,
   });
 
   @override
@@ -128,10 +139,42 @@ class _MainShell extends StatelessWidget {
                                   child: _buildActiveView(),
                                 ),
                               )
-                            : Center(
-                                child: CircularProgressIndicator(
-                                    color: pal.accent),
-                              ),
+                            : (initError != null
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(32),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.error_outline_rounded,
+                                              color: pal.danger, size: 42),
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            'Failed to initialize Preserve Data Studio engine',
+                                            style: TextStyle(
+                                              color: pal.textPrimary,
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          SelectableText(
+                                            initError!,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: pal.textSecondary,
+                                              fontSize: 12.5,
+                                              fontFamily: 'Consolas',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : Center(
+                                    child: CircularProgressIndicator(
+                                        color: pal.accent),
+                                  )),
                       ),
                     ),
                   ],

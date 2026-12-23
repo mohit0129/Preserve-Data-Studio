@@ -21,6 +21,7 @@ class AppController extends ChangeNotifier {
   List<StorageDeviceInfo> connectedDrives = [];
   List<BackupProfileData> profiles = [];
   List<ActivityEventData> activityEvents = [];
+  BackupStatsData backupStats = const BackupStatsData();
 
   // Backup Wizard state
   String wizardProfileName = 'My Backup';
@@ -55,6 +56,15 @@ class AppController extends ChangeNotifier {
   HealthReportData? healthReport;
   bool isCheckingHealth = false;
 
+  // System / Disk / Partition Block-Level Imaging state (PDSYS01 + Live VSS)
+  SystemBackupPlanData? systemBackupPlan;
+  bool isLoadingSystemPlan = false;
+  List<SystemDiskData> systemDisks = const [];
+  bool isLoadingSystemDisks = false;
+  SystemImageManifestData? loadedSystemImageManifest;
+  SystemImageProgressData sysImgProgress = const SystemImageProgressData();
+  Timer? _sysImgPollTimer;
+
   // Updates & Diagnostics state
   bool isCheckingUpdate = false;
   bool isDownloadingUpdate = false;
@@ -71,6 +81,7 @@ class AppController extends ChangeNotifier {
   TaskProgressData taskProgress = const TaskProgressData();
   bool _notifiedCompletion = false;
   Timer? _pollTimer;
+  Timer? _startupUpdateTimer;
 
   // Toast state
   String toastMessage = '';
@@ -109,8 +120,8 @@ class AppController extends ChangeNotifier {
     rescanConnectedStorage();
     refreshActivityAndProfiles();
 
-    // Start adaptive low-overhead engine polling timer
-    _scheduleNextPoll(const Duration(milliseconds: 500));
+    // Start adaptive low-overhead engine polling timer (2.5s idle, 150ms active)
+    _scheduleNextPoll(const Duration(milliseconds: 2500));
 
     // Check for any previously downloaded GitHub release staged for install
     pendingUpdate = GitHubUpdater.loadPendingUpdate(extData.shortVersion);
@@ -135,10 +146,14 @@ class AppController extends ChangeNotifier {
     }
 
     if (settings.autoCheckUpdatesOnStartup) {
-      unawaited(triggerCheckForUpdates(
-        showModal: false,
-        autoDownload: true,
-      ));
+      // Defer background network update check so startup render & disk scan stay instant
+      _startupUpdateTimer?.cancel();
+      _startupUpdateTimer = Timer(const Duration(seconds: 2), () {
+        unawaited(triggerCheckForUpdates(
+          showModal: false,
+          autoDownload: true,
+        ));
+      });
     }
 
     // Handle direct .pdi open or --verify from Windows Explorer shell context menu
@@ -162,6 +177,8 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _startupUpdateTimer?.cancel();
+    _sysImgPollTimer?.cancel();
     _toastTimer?.cancel();
     _estimateTimer?.cancel();
     _estimateEpoch++;
@@ -189,7 +206,7 @@ class AppController extends ChangeNotifier {
         !showProgressModal &&
         !isProgressHiddenToStrip &&
         !taskProgress.isRunning) {
-      _scheduleNextPoll(const Duration(milliseconds: 650));
+      _scheduleNextPoll(const Duration(milliseconds: 2500));
       return;
     }
 
@@ -237,7 +254,7 @@ class AppController extends ChangeNotifier {
 
     final activeNow =
         backupBusy || restoreBusy || prog.isRunning || anyCbReady;
-    _scheduleNextPoll(Duration(milliseconds: activeNow ? 150 : 650));
+    _scheduleNextPoll(Duration(milliseconds: activeNow ? 150 : 2500));
   }
 
   void switchTab(AppTab tab) {
@@ -253,6 +270,7 @@ class AppController extends ChangeNotifier {
   void refreshActivityAndProfiles() {
     if (!_engineInitialized) return;
     activityEvents = _engine.getActivityLog();
+    backupStats = _engine.getBackupStats();
     profiles = _engine.getProfiles();
     notifyListeners();
   }
@@ -855,8 +873,34 @@ class AppController extends ChangeNotifier {
       return;
     }
     loadedRestoreManifest = null;
+    loadedSystemImageManifest = null;
     isLoadingManifest = true;
     notifyListeners();
+
+    if (_engineInitialized &&
+        _engine.isSystemImageFile(restoreArchivePath.trim())) {
+      final sysM = await _engine.readSystemImageManifestAsync(
+        restoreArchivePath.trim(),
+        restorePassword,
+      );
+      isLoadingManifest = false;
+      if (sysM.success) {
+        loadedSystemImageManifest = sysM;
+        showToast(
+            'Loaded ${sysM.backupMode.toUpperCase()} image (${sysM.partitions.length} partitions).');
+        if (systemDisks.isEmpty) {
+          unawaited(loadSystemDisks());
+        }
+      } else {
+        showToast(
+            sysM.errorMessage.isNotEmpty
+                ? sysM.errorMessage
+                : 'Failed to read system image manifest.',
+            isError: true);
+      }
+      notifyListeners();
+      return;
+    }
 
     final res = await _engine.readManifestAsync(
       restoreArchivePath.trim(),
@@ -965,6 +1009,26 @@ class AppController extends ChangeNotifier {
     }
     isCheckingHealth = true;
     notifyListeners();
+
+    if (_engineInitialized &&
+        _engine.isSystemImageFile(healthArchivePath.trim())) {
+      final vr = await _engine.verifySystemImageAsync(
+          healthArchivePath.trim(), healthPassword);
+      healthReport = HealthReportData(
+        overallArchiveHealthy: vr.success,
+        totalEntries: vr.totalBlocks,
+        healthyEntries: vr.verifiedBlocks,
+        corruptedEntries: vr.corruptedBlocks,
+        totalBytes: vr.totalRawBytes,
+        summaryMessage: vr.summaryMessage,
+        records: const [],
+      );
+      isCheckingHealth = false;
+      showToast(vr.summaryMessage, isError: !vr.success);
+      refreshActivityAndProfiles();
+      notifyListeners();
+      return;
+    }
 
     final report = await _engine.verifyArchiveAsync(
         healthArchivePath.trim(), healthPassword);
@@ -1256,5 +1320,143 @@ class AppController extends ChangeNotifier {
       ));
     }
     return _engine.verifyArchiveAsync(path, password);
+  }
+
+  // ---------------------------------------------------------------------------
+  // System / Disk / Partition Block-Level Imaging Actions (PDSYS01 + Live VSS)
+  // ---------------------------------------------------------------------------
+  Future<void> loadSystemBackupPlan() async {
+    if (!_engineInitialized || isLoadingSystemPlan) return;
+    isLoadingSystemPlan = true;
+    notifyListeners();
+    systemBackupPlan = await _engine.getSystemBackupPlanAsync();
+    isLoadingSystemPlan = false;
+    notifyListeners();
+  }
+
+  Future<void> loadSystemDisks() async {
+    if (!_engineInitialized || isLoadingSystemDisks) return;
+    isLoadingSystemDisks = true;
+    notifyListeners();
+    systemDisks = await _engine.getSystemDisksAsync();
+    isLoadingSystemDisks = false;
+    notifyListeners();
+  }
+
+  void _startSysImgPolling() {
+    _sysImgPollTimer?.cancel();
+    _sysImgPollTimer =
+        Timer.periodic(const Duration(milliseconds: 220), (timer) {
+      if (!_engineInitialized) {
+        timer.cancel();
+        return;
+      }
+      sysImgProgress = _engine.getSystemImageProgress();
+      notifyListeners();
+      if (!sysImgProgress.isRunning && sysImgProgress.isFinished) {
+        timer.cancel();
+        if (sysImgProgress.isSuccess) {
+          showToast(sysImgProgress.statusMessage.isNotEmpty
+              ? sysImgProgress.statusMessage
+              : 'System image operation completed.');
+        } else {
+          showToast(
+              sysImgProgress.errorMessage.isNotEmpty
+                  ? sysImgProgress.errorMessage
+                  : 'System image operation failed.',
+              isError: true);
+        }
+        refreshActivityAndProfiles();
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<bool> startSystemImageBackup({
+    required String mode, // "system" or "disk" or "partition"
+    int diskNumber = 0,
+    List<int> partitionNumbers = const [],
+    required String outputPath,
+    required String profileName,
+    required int compressionLevel,
+    required bool encrypt,
+    required String password,
+  }) async {
+    if (!_engineInitialized) {
+      showToast('Engine not initialized.', isError: true);
+      return false;
+    }
+    if (outputPath.trim().isEmpty) {
+      showToast('Please choose a destination image path (.pdi).', isError: true);
+      return false;
+    }
+    if (encrypt && password.trim().isEmpty) {
+      showToast('Please enter an encryption password.', isError: true);
+      return false;
+    }
+    final res = await _engine.startSystemImageBackupAsync({
+      'mode': mode,
+      'diskNumber': diskNumber,
+      'partitionNumbers': partitionNumbers,
+      'outputPath': outputPath.trim(),
+      'profileName': profileName.trim(),
+      'compressionLevel': compressionLevel,
+      'encrypt': encrypt,
+      'password': password,
+    });
+    final ok = res['success'] as bool? ?? false;
+    if (!ok) {
+      showToast(res['error'] as String? ?? 'Could not start system backup.',
+          isError: true);
+      return false;
+    }
+    sysImgProgress = const SystemImageProgressData(
+      isRunning: true,
+      operationName: 'System Backup',
+      statusMessage: 'Preparing VSS snapshot & partition layout...',
+    );
+    _startSysImgPolling();
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> startSystemImageRestore({
+    required String imagePath,
+    required String password,
+    required int targetDiskNumber,
+    int sourcePartitionIndex = -1,
+    String targetPartitionDrive = '',
+    bool repairBootWithBcdboot = true,
+  }) async {
+    if (!_engineInitialized) {
+      showToast('Engine not initialized.', isError: true);
+      return false;
+    }
+    final res = await _engine.startSystemImageRestoreAsync({
+      'imagePath': imagePath.trim(),
+      'password': password,
+      'targetDiskNumber': targetDiskNumber,
+      'sourcePartitionIndex': sourcePartitionIndex,
+      'targetPartitionDrive': targetPartitionDrive,
+      'repairBootWithBcdboot': repairBootWithBcdboot,
+    });
+    final ok = res['success'] as bool? ?? false;
+    if (!ok) {
+      showToast(res['error'] as String? ?? 'Could not start image restore.',
+          isError: true);
+      return false;
+    }
+    sysImgProgress = const SystemImageProgressData(
+      isRunning: true,
+      operationName: 'System/Disk Restore',
+      statusMessage: 'Starting block-level restore...',
+    );
+    _startSysImgPolling();
+    notifyListeners();
+    return true;
+  }
+
+  void cancelSystemImageJob() {
+    if (_engineInitialized) _engine.cancelSystemImageJob();
   }
 }

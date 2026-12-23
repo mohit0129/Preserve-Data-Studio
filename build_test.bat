@@ -18,6 +18,7 @@ cl /nologo /MP /std:c++20 /EHsc /O2 /MD /W3 /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_
    src\engine\TaskScheduler.cpp ^
    src\engine\ShellAssociation.cpp ^
    src\engine\SystemTools.cpp ^
+   src\engine\SystemImageEngine.cpp ^
    src\engine\RangeCoder.cpp ^
    src\engine\LzmaEngine.cpp ^
    src\engine\FastCDC.cpp ^

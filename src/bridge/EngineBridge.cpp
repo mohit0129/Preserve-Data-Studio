@@ -26,6 +26,7 @@
 #include "../engine/HealthChecker.hpp"
 #include "../engine/RestoreEngine.hpp"
 #include "../engine/ShellAssociation.hpp"
+#include "../engine/SystemImageEngine.hpp"
 #include "../engine/SystemTools.hpp"
 #include "../engine/TaskScheduler.hpp"
 #include "../engine/UpdateChecker.hpp"
@@ -151,7 +152,7 @@ PDS_API void pds_initialize(const char* workingDirUtf8) {
     EnsureInitialized();
 
     const auto& settings = AppSettings::Instance().Get();
-    if (settings.autoRegisterShellAssociation) {
+    if (settings.autoRegisterShellAssociation && !ShellAssociation::IsFileTypeRegistered()) {
         ShellAssociation::RegisterFileType();
     }
 }
@@ -173,7 +174,7 @@ PDS_API const char* pds_get_system_info_json(void) {
     EnsureInitialized();
     wchar_t userProfileW[MAX_PATH] = {0};
     GetEnvironmentVariableW(L"USERPROFILE", userProfileW, MAX_PATH);
-    const auto ext = ExtData::Instance().GetFresh();
+    const auto ext = ExtData::Instance().Get();
 
     json j;
     j["hwCores"] = std::thread::hardware_concurrency();
@@ -958,6 +959,16 @@ PDS_API const char* pds_get_activity_log_json(void) {
     return AllocCString(arr.dump());
 }
 
+PDS_API const char* pds_get_backup_stats_json(void) {
+    EnsureInitialized();
+    auto st = ActivityLog::GetBackupStats();
+    json j;
+    j["totalProtectedBytes"] = st.totalProtectedBytes;
+    j["totalBackups"] = st.totalBackups;
+    j["lastBackupIso"] = st.lastBackupIso;
+    return AllocCString(j.dump());
+}
+
 PDS_API void pds_clear_activity_log(void) {
     EnsureInitialized();
     ActivityLog::Clear();
@@ -1412,6 +1423,105 @@ PDS_API const char* pds_tool_get_logs_json(int32_t maxLines) {
     j["activityCount"] = ActivityLog::GetEvents().size();
     j["logsDir"] = SystemTools::GetToolLogsDirectory();
     return AllocCString(j.dump());
+}
+
+PDS_API int32_t pds_sysimg_is_system_image(const char* pathUtf8) {
+    if (!pathUtf8 || !pathUtf8[0]) return 0;
+    return SystemImageEngine::IsSystemImageFile(Utf8ToPath(pathUtf8)) ? 1 : 0;
+}
+
+PDS_API const char* pds_sysimg_disks_json(void) {
+    EnsureInitialized();
+    return AllocCString(SystemImageEngine::DisksToJson(SystemImageEngine::EnumerateDisksAndPartitions()));
+}
+
+PDS_API const char* pds_sysimg_plan_json(void) {
+    EnsureInitialized();
+    return AllocCString(SystemImageEngine::PlanToJson(SystemImageEngine::BuildSystemBackupPlan()));
+}
+
+PDS_API const char* pds_sysimg_read_manifest_json(const char* pathUtf8, const char* passwordUtf8) {
+    EnsureInitialized();
+    std::string p = pathUtf8 ? pathUtf8 : "";
+    std::string pw = passwordUtf8 ? passwordUtf8 : "";
+    return AllocCString(SystemImageEngine::ManifestToJson(SystemImageEngine::ReadImageManifest(Utf8ToPath(p), pw)));
+}
+
+PDS_API const char* pds_sysimg_verify_json(const char* pathUtf8, const char* passwordUtf8) {
+    EnsureInitialized();
+    std::string p = pathUtf8 ? pathUtf8 : "";
+    std::string pw = passwordUtf8 ? passwordUtf8 : "";
+    return AllocCString(SystemImageEngine::VerifyToJson(SystemImageEngine::VerifySystemImage(Utf8ToPath(p), pw)));
+}
+
+PDS_API const char* pds_sysimg_start_backup_json(const char* reqJsonUtf8) {
+    EnsureInitialized();
+    json out;
+    out["success"] = false;
+    try {
+        json req = json::parse(reqJsonUtf8 ? reqJsonUtf8 : "{}");
+        std::string mode = req.value("mode", "system");
+        std::string outPath = req.value("outputPath", "");
+        std::string profileName = req.value("profileName", "System Backup");
+        int compLevel = req.value("compressionLevel", 2);
+        bool encrypt = req.value("encrypt", false);
+        std::string password = req.value("password", "");
+        std::string err;
+        bool ok = false;
+        if (mode == "system") {
+            ok = SystemImageEngine::Instance().StartSystemBackup(Utf8ToPath(outPath), profileName, compLevel, encrypt, password, err);
+        } else {
+            int diskNum = req.value("diskNumber", 0);
+            std::vector<int> partNums;
+            if (req.contains("partitionNumbers") && req["partitionNumbers"].is_array()) {
+                for (const auto& v : req["partitionNumbers"]) {
+                    if (v.is_number_integer()) partNums.push_back(v.get<int>());
+                }
+            }
+            ok = SystemImageEngine::Instance().StartDiskPartitionBackup(diskNum, partNums, Utf8ToPath(outPath), profileName, compLevel, encrypt, password, err);
+        }
+        out["success"] = ok;
+        out["error"] = err;
+    } catch (const std::exception& e) {
+        out["error"] = e.what();
+    }
+    return AllocCString(out.dump());
+}
+
+PDS_API const char* pds_sysimg_start_restore_json(const char* reqJsonUtf8) {
+    EnsureInitialized();
+    json out;
+    out["success"] = false;
+    try {
+        json req = json::parse(reqJsonUtf8 ? reqJsonUtf8 : "{}");
+        std::string imgPath = req.value("imagePath", "");
+        std::string password = req.value("password", "");
+        int targetDisk = req.value("targetDiskNumber", -1);
+        int srcPartIdx = req.value("sourcePartitionIndex", -1);
+        std::string targetDrv = req.value("targetPartitionDrive", "");
+        bool repairBoot = req.value("repairBootWithBcdboot", true);
+        std::string err;
+        bool ok = SystemImageEngine::Instance().StartRestoreImage(
+            Utf8ToPath(imgPath), password, targetDisk, srcPartIdx, targetDrv, repairBoot, err);
+        out["success"] = ok;
+        out["error"] = err;
+    } catch (const std::exception& e) {
+        out["error"] = e.what();
+    }
+    return AllocCString(out.dump());
+}
+
+PDS_API const char* pds_sysimg_progress_json(void) {
+    EnsureInitialized();
+    return AllocCString(SystemImageEngine::Instance().GetProgressJson());
+}
+
+PDS_API void pds_sysimg_cancel(void) {
+    SystemImageEngine::Instance().RequestCancel();
+}
+
+PDS_API void pds_sysimg_reset(void) {
+    SystemImageEngine::Instance().ResetProgress();
 }
 
 } // extern "C"

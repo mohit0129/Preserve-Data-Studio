@@ -615,6 +615,24 @@ class ActivityEventData {
       );
 }
 
+class BackupStatsData {
+  final int totalProtectedBytes;
+  final int totalBackups;
+  final String lastBackupIso;
+
+  const BackupStatsData({
+    this.totalProtectedBytes = 0,
+    this.totalBackups = 0,
+    this.lastBackupIso = 'Never',
+  });
+
+  factory BackupStatsData.fromJson(Map<String, dynamic> j) => BackupStatsData(
+        totalProtectedBytes: (j['totalProtectedBytes'] as num?)?.toInt() ?? 0,
+        totalBackups: (j['totalBackups'] as num?)?.toInt() ?? 0,
+        lastBackupIso: j['lastBackupIso'] as String? ?? 'Never',
+      );
+}
+
 class LevelEstimateData {
   final int level;
   final String name;
@@ -1361,5 +1379,346 @@ class CombinedLogsData {
         diagnosticsLog: j['diagnosticsLog'] as String? ?? '',
         activityCount: (j['activityCount'] as num?)?.toInt() ?? 0,
         logsDir: j['logsDir'] as String? ?? 'logs',
+      );
+}
+
+// =============================================================================
+// System / Disk / Partition Block-Level Imaging Models (PDSYS01 + Live VSS)
+// =============================================================================
+class SystemPartitionData {
+  final int diskNumber;
+  final int partitionNumber;
+  final String driveLetter;
+  final String volumeLabel;
+  final String fileSystem;
+  final String gptTypeGuid;
+  final String partitionGuid;
+  final String volumeGuidPath;
+  final String role;
+  final int offsetBytes;
+  final int sizeBytes;
+  final int usedBytes;
+  final bool isBoot;
+  final bool isSystem;
+  final bool isHidden;
+  final bool isActive;
+
+  const SystemPartitionData({
+    this.diskNumber = 0,
+    this.partitionNumber = 0,
+    this.driveLetter = '',
+    this.volumeLabel = '',
+    this.fileSystem = '',
+    this.gptTypeGuid = '',
+    this.partitionGuid = '',
+    this.volumeGuidPath = '',
+    this.role = 'Data',
+    this.offsetBytes = 0,
+    this.sizeBytes = 0,
+    this.usedBytes = 0,
+    this.isBoot = false,
+    this.isSystem = false,
+    this.isHidden = false,
+    this.isActive = false,
+  });
+
+  factory SystemPartitionData.fromJson(Map<String, dynamic> j) =>
+      SystemPartitionData(
+        diskNumber: (j['diskNumber'] as num?)?.toInt() ?? 0,
+        partitionNumber: (j['partitionNumber'] as num?)?.toInt() ?? 0,
+        driveLetter: j['driveLetter'] as String? ?? '',
+        volumeLabel: j['volumeLabel'] as String? ?? '',
+        fileSystem: j['fileSystem'] as String? ?? '',
+        gptTypeGuid: j['gptTypeGuid'] as String? ?? '',
+        partitionGuid: j['partitionGuid'] as String? ?? '',
+        volumeGuidPath: j['volumeGuidPath'] as String? ?? '',
+        role: j['role'] as String? ?? 'Data',
+        offsetBytes: (j['offsetBytes'] as num?)?.toInt() ?? 0,
+        sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+        usedBytes: (j['usedBytes'] as num?)?.toInt() ?? 0,
+        isBoot: j['isBoot'] as bool? ?? false,
+        isSystem: j['isSystem'] as bool? ?? false,
+        isHidden: j['isHidden'] as bool? ?? false,
+        isActive: j['isActive'] as bool? ?? false,
+      );
+
+  String get displayName {
+    final letter = driveLetter.isNotEmpty ? '$driveLetter ' : '';
+    final label = volumeLabel.isNotEmpty ? volumeLabel : role;
+    final fs = fileSystem.isNotEmpty ? ' ($fileSystem)' : '';
+    return '$letter$label$fs';
+  }
+}
+
+class SystemDiskData {
+  final int diskNumber;
+  final String friendlyName;
+  final String busType;
+  final String partitionStyle;
+  final String diskGuid;
+  final int mbrSignature;
+  final int sectorSize;
+  final int sizeBytes;
+  final bool isSystemDisk;
+  final bool isBootDisk;
+  final bool isReadOnly;
+  final List<SystemPartitionData> partitions;
+
+  const SystemDiskData({
+    this.diskNumber = 0,
+    this.friendlyName = '',
+    this.busType = '',
+    this.partitionStyle = 'GPT',
+    this.diskGuid = '',
+    this.mbrSignature = 0,
+    this.sectorSize = 512,
+    this.sizeBytes = 0,
+    this.isSystemDisk = false,
+    this.isBootDisk = false,
+    this.isReadOnly = false,
+    this.partitions = const [],
+  });
+
+  factory SystemDiskData.fromJson(Map<String, dynamic> j) => SystemDiskData(
+        diskNumber: (j['diskNumber'] as num?)?.toInt() ?? 0,
+        friendlyName: j['friendlyName'] as String? ?? '',
+        busType: j['busType'] as String? ?? '',
+        partitionStyle: j['partitionStyle'] as String? ?? 'GPT',
+        diskGuid: j['diskGuid'] as String? ?? '',
+        mbrSignature: (j['mbrSignature'] as num?)?.toInt() ?? 0,
+        sectorSize: (j['sectorSize'] as num?)?.toInt() ?? 512,
+        sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+        isSystemDisk: j['isSystemDisk'] as bool? ?? false,
+        isBootDisk: j['isBootDisk'] as bool? ?? false,
+        isReadOnly: j['isReadOnly'] as bool? ?? false,
+        partitions: (j['partitions'] as List<dynamic>? ?? [])
+            .map((e) =>
+                SystemPartitionData.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class SystemBackupPlanData {
+  final bool success;
+  final bool isWinPE;
+  final bool isElevated;
+  final String errorMessage;
+  final String osCaption;
+  final String osVersion;
+  final SystemDiskData osDisk;
+  final List<SystemPartitionData> systemPartitions;
+  final int totalRawBytes;
+  final int estimatedUsedBytes;
+
+  const SystemBackupPlanData({
+    this.success = false,
+    this.isWinPE = false,
+    this.isElevated = false,
+    this.errorMessage = '',
+    this.osCaption = '',
+    this.osVersion = '',
+    this.osDisk = const SystemDiskData(),
+    this.systemPartitions = const [],
+    this.totalRawBytes = 0,
+    this.estimatedUsedBytes = 0,
+  });
+
+  factory SystemBackupPlanData.fromJson(Map<String, dynamic> j) =>
+      SystemBackupPlanData(
+        success: j['success'] as bool? ?? false,
+        isWinPE: j['isWinPE'] as bool? ?? false,
+        isElevated: j['isElevated'] as bool? ?? false,
+        errorMessage: j['errorMessage'] as String? ?? '',
+        osCaption: j['osCaption'] as String? ?? '',
+        osVersion: j['osVersion'] as String? ?? '',
+        osDisk: j['osDisk'] is Map<String, dynamic>
+            ? SystemDiskData.fromJson(j['osDisk'] as Map<String, dynamic>)
+            : const SystemDiskData(),
+        systemPartitions: (j['systemPartitions'] as List<dynamic>? ?? [])
+            .map((e) =>
+                SystemPartitionData.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        totalRawBytes: (j['totalRawBytes'] as num?)?.toInt() ?? 0,
+        estimatedUsedBytes: (j['estimatedUsedBytes'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class SystemImageManifestData {
+  final bool success;
+  final bool isSystemImage;
+  final bool isEncrypted;
+  final bool requiresPassword;
+  final bool hasVssSnapshot;
+  final String errorMessage;
+  final String backupId;
+  final String profileName;
+  final String backupMode;
+  final String timestampIso;
+  final String osCaption;
+  final String sourceDiskStyle;
+  final int sourceDiskNumber;
+  final int sourceDiskSizeBytes;
+  final int sectorSize;
+  final int compressionLevel;
+  final int blockSize;
+  final int blockCount;
+  final int totalRawBytes;
+  final int totalStoredBytes;
+  final int skippedZeroBytes;
+  final List<SystemPartitionData> partitions;
+
+  const SystemImageManifestData({
+    this.success = false,
+    this.isSystemImage = false,
+    this.isEncrypted = false,
+    this.requiresPassword = false,
+    this.hasVssSnapshot = false,
+    this.errorMessage = '',
+    this.backupId = '',
+    this.profileName = '',
+    this.backupMode = 'system',
+    this.timestampIso = '',
+    this.osCaption = '',
+    this.sourceDiskStyle = 'GPT',
+    this.sourceDiskNumber = 0,
+    this.sourceDiskSizeBytes = 0,
+    this.sectorSize = 512,
+    this.compressionLevel = 2,
+    this.blockSize = 1048576,
+    this.blockCount = 0,
+    this.totalRawBytes = 0,
+    this.totalStoredBytes = 0,
+    this.skippedZeroBytes = 0,
+    this.partitions = const [],
+  });
+
+  factory SystemImageManifestData.fromJson(Map<String, dynamic> j) =>
+      SystemImageManifestData(
+        success: j['success'] as bool? ?? false,
+        isSystemImage: j['isSystemImage'] as bool? ?? false,
+        isEncrypted: j['isEncrypted'] as bool? ?? false,
+        requiresPassword: j['requiresPassword'] as bool? ?? false,
+        hasVssSnapshot: j['hasVssSnapshot'] as bool? ?? false,
+        errorMessage: j['errorMessage'] as String? ?? '',
+        backupId: j['backupId'] as String? ?? '',
+        profileName: j['profileName'] as String? ?? '',
+        backupMode: j['backupMode'] as String? ?? 'system',
+        timestampIso: j['timestampIso'] as String? ?? '',
+        osCaption: j['osCaption'] as String? ?? '',
+        sourceDiskStyle: j['sourceDiskStyle'] as String? ?? 'GPT',
+        sourceDiskNumber: (j['sourceDiskNumber'] as num?)?.toInt() ?? 0,
+        sourceDiskSizeBytes: (j['sourceDiskSizeBytes'] as num?)?.toInt() ?? 0,
+        sectorSize: (j['sectorSize'] as num?)?.toInt() ?? 512,
+        compressionLevel: (j['compressionLevel'] as num?)?.toInt() ?? 2,
+        blockSize: (j['blockSize'] as num?)?.toInt() ?? 1048576,
+        blockCount: (j['blockCount'] as num?)?.toInt() ?? 0,
+        totalRawBytes: (j['totalRawBytes'] as num?)?.toInt() ?? 0,
+        totalStoredBytes: (j['totalStoredBytes'] as num?)?.toInt() ?? 0,
+        skippedZeroBytes: (j['skippedZeroBytes'] as num?)?.toInt() ?? 0,
+        partitions: (j['partitions'] as List<dynamic>? ?? [])
+            .map((e) =>
+                SystemPartitionData.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class SystemImageProgressData {
+  final bool isRunning;
+  final bool isFinished;
+  final bool isSuccess;
+  final bool cancelRequested;
+  final double percent;
+  final int bytesRead;
+  final int bytesWritten;
+  final int totalBytes;
+  final int skippedZeroBytes;
+  final double speedMBs;
+  final int blocksDone;
+  final int blocksTotal;
+  final String operationName;
+  final String statusMessage;
+  final String errorMessage;
+  final String outputPath;
+
+  const SystemImageProgressData({
+    this.isRunning = false,
+    this.isFinished = false,
+    this.isSuccess = false,
+    this.cancelRequested = false,
+    this.percent = 0.0,
+    this.bytesRead = 0,
+    this.bytesWritten = 0,
+    this.totalBytes = 0,
+    this.skippedZeroBytes = 0,
+    this.speedMBs = 0.0,
+    this.blocksDone = 0,
+    this.blocksTotal = 0,
+    this.operationName = '',
+    this.statusMessage = '',
+    this.errorMessage = '',
+    this.outputPath = '',
+  });
+
+  factory SystemImageProgressData.fromJson(Map<String, dynamic> j) =>
+      SystemImageProgressData(
+        isRunning: j['isRunning'] as bool? ?? false,
+        isFinished: j['isFinished'] as bool? ?? false,
+        isSuccess: j['isSuccess'] as bool? ?? false,
+        cancelRequested: j['cancelRequested'] as bool? ?? false,
+        percent: (j['percent'] as num?)?.toDouble() ?? 0.0,
+        bytesRead: (j['bytesRead'] as num?)?.toInt() ?? 0,
+        bytesWritten: (j['bytesWritten'] as num?)?.toInt() ?? 0,
+        totalBytes: (j['totalBytes'] as num?)?.toInt() ?? 0,
+        skippedZeroBytes: (j['skippedZeroBytes'] as num?)?.toInt() ?? 0,
+        speedMBs: (j['speedMBs'] as num?)?.toDouble() ?? 0.0,
+        blocksDone: (j['blocksDone'] as num?)?.toInt() ?? 0,
+        blocksTotal: (j['blocksTotal'] as num?)?.toInt() ?? 0,
+        operationName: j['operationName'] as String? ?? '',
+        statusMessage: j['statusMessage'] as String? ?? '',
+        errorMessage: j['errorMessage'] as String? ?? '',
+        outputPath: j['outputPath'] as String? ?? '',
+      );
+}
+
+class SystemImageVerifyData {
+  final bool success;
+  final bool isEncrypted;
+  final bool wrongPassword;
+  final int totalBlocks;
+  final int verifiedBlocks;
+  final int zeroBlocks;
+  final int corruptedBlocks;
+  final int totalRawBytes;
+  final String summaryMessage;
+  final SystemImageManifestData manifest;
+
+  const SystemImageVerifyData({
+    this.success = false,
+    this.isEncrypted = false,
+    this.wrongPassword = false,
+    this.totalBlocks = 0,
+    this.verifiedBlocks = 0,
+    this.zeroBlocks = 0,
+    this.corruptedBlocks = 0,
+    this.totalRawBytes = 0,
+    this.summaryMessage = '',
+    this.manifest = const SystemImageManifestData(),
+  });
+
+  factory SystemImageVerifyData.fromJson(Map<String, dynamic> j) =>
+      SystemImageVerifyData(
+        success: j['success'] as bool? ?? false,
+        isEncrypted: j['isEncrypted'] as bool? ?? false,
+        wrongPassword: j['wrongPassword'] as bool? ?? false,
+        totalBlocks: (j['totalBlocks'] as num?)?.toInt() ?? 0,
+        verifiedBlocks: (j['verifiedBlocks'] as num?)?.toInt() ?? 0,
+        zeroBlocks: (j['zeroBlocks'] as num?)?.toInt() ?? 0,
+        corruptedBlocks: (j['corruptedBlocks'] as num?)?.toInt() ?? 0,
+        totalRawBytes: (j['totalRawBytes'] as num?)?.toInt() ?? 0,
+        summaryMessage: j['summaryMessage'] as String? ?? '',
+        manifest: j['manifest'] is Map<String, dynamic>
+            ? SystemImageManifestData.fromJson(
+                j['manifest'] as Map<String, dynamic>)
+            : const SystemImageManifestData(),
       );
 }

@@ -21,6 +21,7 @@
 #include "../src/engine/ActivityLog.hpp"
 #include "../src/engine/ShellAssociation.hpp"
 #include "../src/engine/SystemTools.hpp"
+#include "../src/engine/SystemImageEngine.hpp"
 #include "../src/engine/AppSettings.hpp"
 #include "../src/engine/TaskScheduler.hpp"
 #include "../src/engine/ExtData.hpp"
@@ -1232,6 +1233,116 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
     }
 }
 
+static void RunSystemImageTests(const std::filesystem::path& testRoot) {
+    std::cout << "[TEST 21] Testing SystemImageEngine (PDSYS01 block imaging, zero-skip, AES-256, verify, restore)...\n";
+    std::filesystem::path imgDir = testRoot / "sysimg_test";
+    std::filesystem::create_directories(imgDir);
+
+    // Build synthetic EFI (1.5 MiB) and OS (3 MiB, middle 1 MiB all zeros)
+    std::vector<uint8_t> efiBytes(1536u * 1024u);
+    for (size_t i = 0; i < efiBytes.size(); ++i) {
+        efiBytes[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+    }
+    std::vector<uint8_t> osBytes(3u * 1024u * 1024u, 0);
+    for (size_t i = 0; i < 1024u * 1024u; ++i) {
+        osBytes[i] = static_cast<uint8_t>((i * 17u + 5u) & 0xFFu);
+    }
+    for (size_t i = 2u * 1024u * 1024u; i < osBytes.size(); ++i) {
+        osBytes[i] = static_cast<uint8_t>((i * 29u + 91u) & 0xFFu);
+    }
+
+    auto writeVec = [](const std::filesystem::path& p, const std::vector<uint8_t>& v) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(v.size()));
+    };
+    auto readVec = [](const std::filesystem::path& p) {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+
+    std::filesystem::path efiPath = imgDir / "efi.bin";
+    std::filesystem::path osPath = imgDir / "os.bin";
+    writeVec(efiPath, efiBytes);
+    writeVec(osPath, osBytes);
+
+    RawSourcePartition srcEfi;
+    srcEfi.info.diskNumber = 0;
+    srcEfi.info.partitionNumber = 1;
+    srcEfi.info.role = "EFI";
+    srcEfi.info.fileSystem = "FAT32";
+    srcEfi.info.sizeBytes = efiBytes.size();
+    srcEfi.info.isHidden = true;
+    srcEfi.backingFile = efiPath;
+
+    RawSourcePartition srcOs;
+    srcOs.info.diskNumber = 0;
+    srcOs.info.partitionNumber = 3;
+    srcOs.info.driveLetter = "C:";
+    srcOs.info.role = "OS";
+    srcOs.info.fileSystem = "NTFS";
+    srcOs.info.sizeBytes = osBytes.size();
+    srcOs.info.isBoot = true;
+    srcOs.info.isSystem = true;
+    srcOs.backingFile = osPath;
+
+    std::vector<uint8_t> leadIn(4096, 0xAB);
+    std::vector<uint8_t> gptBak(4096, 0xCD);
+    SystemImageManifestInfo meta;
+    meta.profileName = "Unit Test System Image";
+    meta.backupMode = "system";
+    meta.osCaption = "Microsoft Windows 11 Test";
+    meta.sourceDiskStyle = "GPT";
+    meta.sourceDiskNumber = 0;
+    meta.sourceDiskSizeBytes = 100ull * 1024ull * 1024ull * 1024ull;
+    meta.hasVssSnapshot = true;
+
+    std::filesystem::path outPdi = imgDir / "win_sys_test.pdi";
+    SystemImageProgress prog;
+    std::string err;
+    const std::string pass = "SysImg!Pass2026";
+    PDS_CHECK(SystemImageEngine::CreateImageFromSources(
+        meta, {srcEfi, srcOs}, leadIn, gptBak, outPdi, 2, true, pass, &prog, err));
+    PDS_CHECK(SystemImageEngine::IsSystemImageFile(outPdi));
+
+    // Verify password protection
+    auto noPwManifest = SystemImageEngine::ReadImageManifest(outPdi, "");
+    PDS_CHECK(!noPwManifest.success && noPwManifest.requiresPassword);
+    auto badPwManifest = SystemImageEngine::ReadImageManifest(outPdi, "WrongPass");
+    PDS_CHECK(!badPwManifest.success && badPwManifest.requiresPassword);
+
+    auto okManifest = SystemImageEngine::ReadImageManifest(outPdi, pass);
+    PDS_CHECK(okManifest.success);
+    PDS_CHECK(okManifest.backupMode == "system");
+    PDS_CHECK(okManifest.partitions.size() == 2);
+    PDS_CHECK(okManifest.skippedZeroBytes >= 1024u * 1024u);
+
+    auto ver = SystemImageEngine::VerifySystemImage(outPdi, pass);
+    PDS_CHECK(ver.success);
+    PDS_CHECK(ver.corruptedBlocks == 0);
+    PDS_CHECK(ver.zeroBlocks >= 1);
+    PDS_CHECK(ver.verifiedBlocks == ver.totalBlocks);
+
+    // Restore both partitions and compare bit-for-bit
+    std::filesystem::path restEfi = imgDir / "efi_restored.bin";
+    std::filesystem::path restOs = imgDir / "os_restored.bin";
+    PDS_CHECK(SystemImageEngine::RestorePartitionFromImageToFile(outPdi, pass, 0, restEfi, 0, true, nullptr, err));
+    PDS_CHECK(SystemImageEngine::RestorePartitionFromImageToFile(outPdi, pass, 1, restOs, 0, true, nullptr, err));
+    PDS_CHECK(readVec(restEfi) == efiBytes);
+    PDS_CHECK(readVec(restOs) == osBytes);
+
+    // Live non-destructive disk/system plan smoke check
+    auto plan = SystemImageEngine::BuildSystemBackupPlan();
+    if (!plan.success) {
+        std::cerr << " [DEBUG] BuildSystemBackupPlan error: " << plan.errorMessage << "\n";
+    }
+    PDS_CHECK(plan.success);
+    PDS_CHECK(!plan.systemPartitions.empty());
+
+    std::cout << " -> PDSYS01 block imaging, zero-block skip (" << okManifest.skippedZeroBytes
+              << " B), AES-256, SHA-256 verify, bit-exact restore & live OS plan ("
+              << plan.systemPartitions.size() << " parts) passed!\n";
+}
+
 void RunEngineTests() {
     std::filesystem::path testRoot = std::filesystem::current_path() / "test_sandbox";
     std::filesystem::path srcDir = testRoot / "source_data";
@@ -1240,6 +1351,7 @@ void RunEngineTests() {
     RunSealTests(testRoot);
     RunSystemToolsTests(testRoot);
     RunPxeTests(testRoot);
+    RunSystemImageTests(testRoot);
 
     // Clean test sandbox
     std::filesystem::remove_all(testRoot);

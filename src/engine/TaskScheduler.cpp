@@ -39,7 +39,11 @@ void TaskScheduler::Initialize(BackupEngine* backupEngine) {
 }
 
 void TaskScheduler::Shutdown() {
-    m_running = false;
+    {
+        std::lock_guard<std::mutex> lock(m_cvMutex);
+        m_running = false;
+    }
+    m_cv.notify_all();
     if (m_schedulerThread.joinable()) {
         m_schedulerThread.join();
     }
@@ -137,9 +141,12 @@ bool TaskScheduler::RunProfile(const std::string& profileId, std::function<void(
 }
 
 void TaskScheduler::SchedulerLoop() {
-    while (m_running.load()) {
-        std::this_thread::sleep_for(std::chrono::seconds(10));
-        if (!m_running.load()) break;
+    while (true) {
+        {
+            std::unique_lock<std::mutex> lk(m_cvMutex);
+            m_cv.wait_for(lk, std::chrono::seconds(10), [this]() { return !m_running.load(); });
+            if (!m_running.load()) break;
+        }
 
         if (!m_backupEngine || m_backupEngine->IsBusy()) {
             continue;
@@ -152,7 +159,7 @@ void TaskScheduler::SchedulerLoop() {
             std::lock_guard<std::mutex> lock(m_mutex);
             for (const auto& prof : m_profiles) {
                 if (prof.scheduleEnabled && prof.scheduleIntervalMinutes > 0) {
-                    int64_t intervalSeconds = prof.scheduleIntervalMinutes * 60;
+                    int64_t intervalSeconds = static_cast<int64_t>((std::max)(1, prof.scheduleIntervalMinutes)) * 60LL;
                     if (now - prof.lastRunEpoch >= intervalSeconds) {
                         targetProfileId = prof.id;
                         break;

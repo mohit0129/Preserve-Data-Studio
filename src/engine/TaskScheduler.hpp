@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 #include <atomic>
 #include <filesystem>
@@ -51,6 +52,8 @@ private:
     BackupEngine* m_backupEngine = nullptr;
     std::vector<BackupProfile> m_profiles;
     std::mutex m_mutex;
+    std::mutex m_cvMutex;
+    std::condition_variable m_cv;
     std::string m_storagePath;
     std::atomic<bool> m_running{false};
     std::thread m_schedulerThread;

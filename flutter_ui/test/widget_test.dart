@@ -12,6 +12,7 @@ import 'package:preserve_data_studio/ui/modals/tool_modals_system.dart';
 import 'package:preserve_data_studio/ui/sidebar.dart';
 import 'package:preserve_data_studio/ui/top_app_bar.dart';
 import 'package:preserve_data_studio/ui/views/backup_wizard_view.dart';
+import 'package:preserve_data_studio/ui/views/dashboard_view.dart';
 import 'package:preserve_data_studio/ui/views/health_check_view.dart';
 import 'package:preserve_data_studio/ui/views/other_tools_view.dart';
 import 'package:preserve_data_studio/ui/views/profiles_view.dart';
@@ -904,5 +905,142 @@ void main() {
         findsOneWidget);
     await tester.tap(find.text('I Understand & Close'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'Backup Wizard switches between System, Disk/Partition, and File Backup',
+      (WidgetTester tester) async {
+    final ctrl = _TestAppController();
+    ctrl.connectedDrives = const [
+      StorageDeviceInfo(
+        rootPath: r'C:\',
+        driveLetter: 'C:',
+        volumeLabel: 'Windows',
+        fileSystem: 'NTFS',
+        categoryLabel: 'Windows System Disk',
+        totalBytes: 500 * 1024 * 1024 * 1024,
+        freeBytes: 200 * 1024 * 1024 * 1024,
+        usedBytes: 300 * 1024 * 1024 * 1024,
+        usedPercent: 0.6,
+        isReady: true,
+        isExternal: false,
+        isSystemDrive: true,
+      ),
+    ];
+    ctrl.diskRoots = [
+      DiskExplorerNode(
+        name: '[C:] Windows [SYSTEM OS]',
+        fullPath: r'C:\',
+        isDrive: true,
+        isDirectory: true,
+        sizeBytes: 500 * 1024 * 1024 * 1024,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: BackupWizardView(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('System Backup'), findsOneWidget);
+    expect(find.text('Disk/Partition Backup'), findsOneWidget);
+    expect(find.text('File Backup'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('backup_mode_system')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1. Currently Running Windows (Auto-Selected)'),
+      findsOneWidget,
+    );
+    expect(ctrl.diskRoots.first.isSelected, isTrue);
+
+    await tester.tap(find.byKey(const Key('backup_mode_disk')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1. Select Disks or Partitions to Backup'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('backup_mode_file')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1. Select Disks, Folders & Files to Backup'),
+      findsOneWidget,
+    );
+  });
+
+  test('SystemImageManifestData parses PDSYS01 partitions cleanly', () {
+    final m = SystemImageManifestData.fromJson({
+      'success': true,
+      'isSystemImage': true,
+      'isEncrypted': true,
+      'hasVssSnapshot': true,
+      'backupMode': 'system',
+      'osCaption': 'Microsoft Windows 11',
+      'sourceDiskStyle': 'GPT',
+      'blockCount': 42,
+      'totalRawBytes': 44040192,
+      'totalStoredBytes': 12345678,
+      'partitions': [
+        {
+          'diskNumber': 0,
+          'partitionNumber': 1,
+          'role': 'EFI',
+          'fileSystem': 'FAT32',
+          'sizeBytes': 104857600,
+          'isHidden': true,
+        },
+        {
+          'diskNumber': 0,
+          'partitionNumber': 3,
+          'driveLetter': 'C:',
+          'role': 'OS',
+          'fileSystem': 'NTFS',
+          'sizeBytes': 256000000000,
+          'isBoot': true,
+          'isSystem': true,
+        },
+      ],
+    });
+    expect(m.isSystemImage, isTrue);
+    expect(m.hasVssSnapshot, isTrue);
+    expect(m.partitions.length, 2);
+    expect(m.partitions.first.role, 'EFI');
+    expect(m.partitions.last.driveLetter, 'C:');
+  });
+
+  testWidgets(
+      'Dashboard preserves KPI stats tiles when activity history is cleared',
+      (WidgetTester tester) async {
+    final ctrl = _TestAppController();
+    ctrl.activityEvents = const [];
+    ctrl.backupStats = const BackupStatsData(
+      totalProtectedBytes: 5 * 1024 * 1024 * 1024,
+      totalBackups: 7,
+      lastBackupIso: '2026-12-23T10:00:00Z',
+    );
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: DashboardView(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('5.00 GB'), findsOneWidget);
+    expect(find.text('7 snapshots'), findsOneWidget);
+    expect(find.text('2026-12-23'), findsOneWidget);
+    expect(find.text('No Activity Recorded Yet'), findsOneWidget);
   });
 }

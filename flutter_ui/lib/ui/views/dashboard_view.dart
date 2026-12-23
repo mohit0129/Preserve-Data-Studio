@@ -13,16 +13,19 @@ class DashboardView extends StatelessWidget {
     final pal = controller.palette;
     final l10n = Localization.instance;
     final events = controller.activityEvents;
+    final stats = controller.backupStats;
 
-    int totalProtectedBytes = 0;
-    int totalBackups = 0;
-    String lastBackupTime = 'Never';
-    for (final ev in events) {
-      if (ev.operationType.contains('Backup') && ev.isSuccess) {
-        totalBackups++;
-        totalProtectedBytes += ev.originalBytes;
-        if (lastBackupTime == 'Never') {
-          lastBackupTime = ev.timestampIso;
+    int totalProtectedBytes = stats.totalProtectedBytes;
+    int totalBackups = stats.totalBackups;
+    String lastBackupTime = stats.lastBackupIso;
+    if (totalBackups == 0 && events.isNotEmpty) {
+      for (final ev in events) {
+        if (ev.operationType.contains('Backup') && ev.isSuccess) {
+          totalBackups++;
+          totalProtectedBytes += ev.originalBytes;
+          if (lastBackupTime == 'Never') {
+            lastBackupTime = ev.timestampIso;
+          }
         }
       }
     }

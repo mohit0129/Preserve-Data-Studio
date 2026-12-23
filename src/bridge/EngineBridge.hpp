@@ -87,8 +87,9 @@ PDS_API int32_t pds_add_or_update_profile_json(const char* profileJsonUtf8);
 PDS_API int32_t pds_delete_profile(const char* profileIdUtf8);
 PDS_API int32_t pds_run_profile(const char* profileIdUtf8);
 
-// Activity Log
+// Activity Log & Persistent Backup Summary Stats
 PDS_API const char* pds_get_activity_log_json(void);
+PDS_API const char* pds_get_backup_stats_json(void);
 PDS_API void pds_clear_activity_log(void);
 
 // Other Tools Suite (Emergency Disk, Boot Menu, Import/Export Tasks, Mount, Merge, Delete, Storage, Wipe, MBR, VSS, WMI, PXE, Logs)
@@ -108,6 +109,18 @@ PDS_API const char* pds_tool_query_wmi_json(void);
 PDS_API const char* pds_tool_query_wmi_ex_json(int32_t attemptElev);
 PDS_API const char* pds_tool_pxe_control_json(const char* cmdJsonUtf8);
 PDS_API const char* pds_tool_get_logs_json(int32_t maxLines);
+
+// System / Disk / Partition Block-Level Imaging Engine (PDSYS01 + Live VSS)
+PDS_API int32_t pds_sysimg_is_system_image(const char* pathUtf8);
+PDS_API const char* pds_sysimg_disks_json(void);
+PDS_API const char* pds_sysimg_plan_json(void);
+PDS_API const char* pds_sysimg_read_manifest_json(const char* pathUtf8, const char* passwordUtf8);
+PDS_API const char* pds_sysimg_verify_json(const char* pathUtf8, const char* passwordUtf8);
+PDS_API const char* pds_sysimg_start_backup_json(const char* reqJsonUtf8);
+PDS_API const char* pds_sysimg_start_restore_json(const char* reqJsonUtf8);
+PDS_API const char* pds_sysimg_progress_json(void);
+PDS_API void pds_sysimg_cancel(void);
+PDS_API void pds_sysimg_reset(void);
 
 #ifdef __cplusplus
 }
