@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../l10n/localization.dart';
 import '../models/engine_models.dart';
 import '../services/engine_ffi.dart';
+import '../services/github_updater.dart';
 import '../theme/app_theme.dart';
 
 class AppController extends ChangeNotifier {
@@ -56,6 +57,10 @@ class AppController extends ChangeNotifier {
 
   // Updates & Diagnostics state
   bool isCheckingUpdate = false;
+  bool isDownloadingUpdate = false;
+  double updateDownloadProgress = 0.0;
+  String updateStatusMessage = '';
+  PendingUpdateManifest? pendingUpdate;
   UpdateInfoData currentUpdateInfo = const UpdateInfoData();
   bool showUpdateDialogPending = false;
 
@@ -107,8 +112,33 @@ class AppController extends ChangeNotifier {
     // Start adaptive low-overhead engine polling timer
     _scheduleNextPoll(const Duration(milliseconds: 500));
 
+    // Check for any previously downloaded GitHub release staged for install
+    pendingUpdate = GitHubUpdater.loadPendingUpdate(extData.shortVersion);
+    if (pendingUpdate != null) {
+      currentUpdateInfo = UpdateInfoData(
+        isUpToDate: false,
+        currentVersion: extData.appVersion,
+        latestVersion: pendingUpdate!.version,
+        shortVersion: pendingUpdate!.version,
+        buildDate: extData.buildDate,
+        channelName: GitHubUpdater.channelDisplayName(settings.updateChannel),
+        releaseNotes:
+            'Update ${pendingUpdate!.version} is already downloaded and ready to install. Restart Preserve Data Studio to apply it.',
+        releaseUrl: pendingUpdate!.releaseUrl,
+        assetName: pendingUpdate!.assetName,
+        downloadedFilePath: pendingUpdate!.filePath,
+        readyToInstall: true,
+      );
+      updateStatusMessage =
+          'Update ${pendingUpdate!.version} ready to install on restart.';
+      showToast(updateStatusMessage);
+    }
+
     if (settings.autoCheckUpdatesOnStartup) {
-      unawaited(triggerCheckForUpdates(showModal: false));
+      unawaited(triggerCheckForUpdates(
+        showModal: false,
+        autoDownload: true,
+      ));
     }
 
     // Handle direct .pdi open or --verify from Windows Explorer shell context menu
@@ -453,19 +483,118 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> triggerCheckForUpdates({bool showModal = true}) async {
+  Future<void> triggerCheckForUpdates({
+    bool showModal = true,
+    bool autoDownload = false,
+  }) async {
     if (isCheckingUpdate) return;
     isCheckingUpdate = true;
+    updateStatusMessage = 'Checking GitHub Releases...';
     notifyListeners();
 
-    final info = await _engine.checkUpdatesAsync(settings.updateChannel);
+    final info = await GitHubUpdater.checkLatestRelease(
+      githubUrl: extData.githubUrl,
+      currentVersion: extData.appVersion,
+      currentShortVersion: extData.shortVersion,
+      currentBuildDate: extData.buildDate,
+      channel: settings.updateChannel,
+    );
     currentUpdateInfo = info;
     isCheckingUpdate = false;
+
+    if (info.checkError.isNotEmpty) {
+      updateStatusMessage = info.checkError;
+      if (showModal) {
+        showUpdateDialogPending = true;
+        showToast(info.checkError, isError: true);
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (info.readyToInstall) {
+      updateStatusMessage =
+          'Update ${info.shortVersion} is downloaded and ready to install on restart.';
+      if (showModal) showUpdateDialogPending = true;
+      notifyListeners();
+      return;
+    }
+
+    if (!info.isUpToDate) {
+      updateStatusMessage = 'Update ${info.shortVersion} available on GitHub.';
+      if (showModal) {
+        showUpdateDialogPending = true;
+      }
+      notifyListeners();
+      if (autoDownload && info.assetDownloadUrl.isNotEmpty) {
+        await downloadAvailableUpdate(silent: !showModal);
+      } else if (showModal) {
+        showToast('New update available: ${info.shortVersion}');
+      }
+      return;
+    }
+
+    updateStatusMessage = 'Up to date (${info.currentVersion}).';
     if (showModal) {
       showUpdateDialogPending = true;
       showToast('Preserve Data Studio is up to date (${info.currentVersion})');
     }
     notifyListeners();
+  }
+
+  Future<void> downloadAvailableUpdate({bool silent = false}) async {
+    if (isDownloadingUpdate) return;
+    final info = currentUpdateInfo;
+    if (info.isUpToDate || info.assetDownloadUrl.isEmpty) {
+      if (!silent) {
+        showToast('No downloadable Windows package found for this release.',
+            isError: true);
+      }
+      return;
+    }
+
+    isDownloadingUpdate = true;
+    updateDownloadProgress = 0.0;
+    updateStatusMessage = 'Downloading ${info.shortVersion} from GitHub...';
+    notifyListeners();
+
+    try {
+      final manifest = await GitHubUpdater.downloadUpdate(
+        info: info,
+        onProgress: (p) {
+          updateDownloadProgress = p;
+          notifyListeners();
+        },
+      );
+      pendingUpdate = manifest;
+      currentUpdateInfo = info.copyWith(
+        downloadedFilePath: manifest.filePath,
+        readyToInstall: true,
+      );
+      isDownloadingUpdate = false;
+      updateDownloadProgress = 1.0;
+      updateStatusMessage =
+          'Update ${manifest.version} downloaded. Restart to install.';
+      showToast(
+          'Update ${manifest.version} downloaded from GitHub and will install on restart.');
+      notifyListeners();
+    } catch (e) {
+      isDownloadingUpdate = false;
+      updateStatusMessage = 'Download failed: $e';
+      showToast('Failed to download update: $e', isError: true);
+      notifyListeners();
+    }
+  }
+
+  Future<void> restartAndInstallUpdate() async {
+    final pending = pendingUpdate;
+    if (pending == null) return;
+    final launched = await GitHubUpdater.launchInstallAndRestart(pending);
+    if (launched) {
+      exit(0);
+    } else {
+      showToast('Could not start update installer.', isError: true);
+    }
   }
 
   void consumeUpdateDialogTrigger() {

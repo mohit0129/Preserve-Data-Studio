@@ -293,6 +293,13 @@ class UpdateInfoData {
   final String buildDate;
   final String channelName;
   final String releaseNotes;
+  final String releaseUrl;
+  final String assetName;
+  final String assetDownloadUrl;
+  final int assetSizeBytes;
+  final String checkError;
+  final String downloadedFilePath;
+  final bool readyToInstall;
 
   const UpdateInfoData({
     this.isUpToDate = true,
@@ -302,7 +309,47 @@ class UpdateInfoData {
     this.buildDate = '2026-08-28',
     this.channelName = 'Enterprise Stable Channel',
     this.releaseNotes = '',
+    this.releaseUrl = '',
+    this.assetName = '',
+    this.assetDownloadUrl = '',
+    this.assetSizeBytes = 0,
+    this.checkError = '',
+    this.downloadedFilePath = '',
+    this.readyToInstall = false,
   });
+
+  UpdateInfoData copyWith({
+    bool? isUpToDate,
+    String? currentVersion,
+    String? latestVersion,
+    String? shortVersion,
+    String? buildDate,
+    String? channelName,
+    String? releaseNotes,
+    String? releaseUrl,
+    String? assetName,
+    String? assetDownloadUrl,
+    int? assetSizeBytes,
+    String? checkError,
+    String? downloadedFilePath,
+    bool? readyToInstall,
+  }) =>
+      UpdateInfoData(
+        isUpToDate: isUpToDate ?? this.isUpToDate,
+        currentVersion: currentVersion ?? this.currentVersion,
+        latestVersion: latestVersion ?? this.latestVersion,
+        shortVersion: shortVersion ?? this.shortVersion,
+        buildDate: buildDate ?? this.buildDate,
+        channelName: channelName ?? this.channelName,
+        releaseNotes: releaseNotes ?? this.releaseNotes,
+        releaseUrl: releaseUrl ?? this.releaseUrl,
+        assetName: assetName ?? this.assetName,
+        assetDownloadUrl: assetDownloadUrl ?? this.assetDownloadUrl,
+        assetSizeBytes: assetSizeBytes ?? this.assetSizeBytes,
+        checkError: checkError ?? this.checkError,
+        downloadedFilePath: downloadedFilePath ?? this.downloadedFilePath,
+        readyToInstall: readyToInstall ?? this.readyToInstall,
+      );
 
   factory UpdateInfoData.fromJson(Map<String, dynamic> j) => UpdateInfoData(
         isUpToDate: j['isUpToDate'] as bool? ?? true,
@@ -313,6 +360,13 @@ class UpdateInfoData {
         channelName:
             j['channelName'] as String? ?? 'Enterprise Stable Channel',
         releaseNotes: j['releaseNotes'] as String? ?? '',
+        releaseUrl: j['releaseUrl'] as String? ?? '',
+        assetName: j['assetName'] as String? ?? '',
+        assetDownloadUrl: j['assetDownloadUrl'] as String? ?? '',
+        assetSizeBytes: (j['assetSizeBytes'] as num?)?.toInt() ?? 0,
+        checkError: j['checkError'] as String? ?? '',
+        downloadedFilePath: j['downloadedFilePath'] as String? ?? '',
+        readyToInstall: j['readyToInstall'] as bool? ?? false,
       );
 }
 

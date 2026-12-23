@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../l10n/localization.dart';
 import '../models/engine_models.dart';
 import '../state/app_controller.dart';
+import 'modals/help_legal_modals.dart';
 
 class SidebarWidget extends StatelessWidget {
   final AppController controller;
@@ -89,6 +90,39 @@ class SidebarWidget extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: () => showHelpDialog(context, controller),
+                  icon: Icon(Icons.help_outline_rounded,
+                      size: 15, color: pal.textSecondary),
+                  label: Text('Help',
+                      style: TextStyle(color: pal.textSecondary, fontSize: 12)),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: () => showTermsOfUseDialog(context, controller),
+                  icon: Icon(Icons.gavel_rounded,
+                      size: 15, color: pal.textSecondary),
+                  label: Text('Terms',
+                      style: TextStyle(color: pal.textSecondary, fontSize: 12)),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

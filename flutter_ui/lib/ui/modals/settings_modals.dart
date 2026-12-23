@@ -91,9 +91,6 @@ Future<void> showFeedbackDialog(
 
 Future<void> showUpdateDialog(
     BuildContext context, AppController controller) async {
-  final pal = controller.palette;
-  final info = controller.currentUpdateInfo;
-
   await showDialog<void>(
     context: context,
     builder: (ctx) => ListenableBuilder(
@@ -101,6 +98,30 @@ Future<void> showUpdateDialog(
       builder: (_, _) {
         final p = controller.palette;
         final cur = controller.currentUpdateInfo;
+        final hasError = cur.checkError.isNotEmpty;
+        final ready = cur.readyToInstall && controller.pendingUpdate != null;
+        final available = !cur.isUpToDate && !ready;
+
+        final IconData headerIcon = ready
+            ? Icons.system_update_alt_rounded
+            : (hasError
+                ? Icons.cloud_off_rounded
+                : (available
+                    ? Icons.new_releases_rounded
+                    : Icons.check_circle_rounded));
+        final Color headerColor = ready
+            ? p.success
+            : (hasError
+                ? p.warning
+                : (available ? p.accent : p.success));
+        final String headerTitle = ready
+            ? 'Update Ready to Install'
+            : (hasError
+                ? 'Could Not Check GitHub Releases'
+                : (available
+                    ? 'Update Available (${cur.shortVersion})'
+                    : 'Software Is Up To Date'));
+
         return Dialog(
           backgroundColor: p.popupBg,
           shape: RoundedRectangleBorder(
@@ -108,7 +129,7 @@ Future<void> showUpdateDialog(
             side: BorderSide(color: p.borderDefault),
           ),
           child: SizedBox(
-            width: 620,
+            width: 640,
             child: Padding(
               padding: const EdgeInsets.all(24),
               child: Column(
@@ -116,9 +137,9 @@ Future<void> showUpdateDialog(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   CardTitleRow(
-                    icon: Icons.check_circle_rounded,
-                    title: 'Software Is Up To Date',
-                    accentColor: pal.success,
+                    icon: headerIcon,
+                    title: headerTitle,
+                    accentColor: headerColor,
                     pal: p,
                   ),
                   const SizedBox(height: 12),
@@ -127,13 +148,42 @@ Future<void> showUpdateDialog(
                   Text('Installed Version: ${cur.currentVersion}',
                       style: TextStyle(color: p.textPrimary, fontSize: 13.5)),
                   const SizedBox(height: 4),
-                  Text('Release Channel: ${cur.channelName}',
+                  Text('Latest GitHub Release: ${cur.latestVersion}',
                       style: TextStyle(color: p.textPrimary, fontSize: 13.5)),
                   const SizedBox(height: 4),
-                  Text('Build Release Date: ${cur.buildDate}',
+                  Text('Release Channel: ${cur.channelName}',
                       style: TextStyle(color: p.textSecondary, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text('Release Date: ${cur.buildDate}',
+                      style: TextStyle(color: p.textSecondary, fontSize: 13)),
+                  if (controller.isDownloadingUpdate) ...[
+                    const SizedBox(height: 14),
+                    LinearProgressIndicator(
+                      value: controller.updateDownloadProgress > 0
+                          ? controller.updateDownloadProgress
+                          : null,
+                      color: p.accent,
+                      backgroundColor: p.cardBg,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Downloading from GitHub... ${(controller.updateDownloadProgress * 100).toStringAsFixed(0)}%',
+                      style: TextStyle(color: p.accent, fontSize: 12.5),
+                    ),
+                  ] else if (controller.updateStatusMessage.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      controller.updateStatusMessage,
+                      style: TextStyle(
+                        color: hasError
+                            ? p.warning
+                            : (ready ? p.success : p.textSecondary),
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
-                  Text("What's New in this Enterprise Edition:",
+                  Text('Release Notes:',
                       style: TextStyle(color: p.textSecondary, fontSize: 13)),
                   const SizedBox(height: 8),
                   Container(
@@ -147,7 +197,11 @@ Future<void> showUpdateDialog(
                     ),
                     child: SingleChildScrollView(
                       child: Text(
-                        info.releaseNotes,
+                        hasError
+                            ? cur.checkError
+                            : (cur.releaseNotes.isNotEmpty
+                                ? cur.releaseNotes
+                                : 'No release notes provided for this version.'),
                         style: TextStyle(
                             color: p.textPrimary, fontSize: 13, height: 1.5),
                       ),
@@ -156,10 +210,33 @@ Future<void> showUpdateDialog(
                   const SizedBox(height: 16),
                   Divider(height: 1, color: p.borderSubtle),
                   const SizedBox(height: 14),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
                     children: [
-                      ElevatedButton.icon(
-                        style: primaryBtnStyle(p),
+                      if (ready)
+                        ElevatedButton.icon(
+                          style: successBtnStyle(p),
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            controller.restartAndInstallUpdate();
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                          label: const Text('Restart & Install Update'),
+                        )
+                      else if (available && cur.assetDownloadUrl.isNotEmpty)
+                        ElevatedButton.icon(
+                          style: primaryBtnStyle(p),
+                          onPressed: controller.isDownloadingUpdate
+                              ? null
+                              : () => controller.downloadAvailableUpdate(),
+                          icon: const Icon(Icons.download_rounded, size: 17),
+                          label: Text(controller.isDownloadingUpdate
+                              ? 'Downloading...'
+                              : 'Download Update'),
+                        ),
+                      OutlinedButton.icon(
+                        style: secondaryBtnStyle(p),
                         onPressed: controller.isCheckingUpdate
                             ? null
                             : () => controller.triggerCheckForUpdates(
@@ -169,15 +246,15 @@ Future<void> showUpdateDialog(
                             ? 'Checking...'
                             : 'Check Again'),
                       ),
-                      const SizedBox(width: 10),
                       OutlinedButton.icon(
                         style: secondaryBtnStyle(p),
-                        onPressed: () => controller
-                            .openPathOrUrl(controller.extData.releaseNotesUrl),
+                        onPressed: () => controller.openPathOrUrl(
+                            cur.releaseUrl.isNotEmpty
+                                ? cur.releaseUrl
+                                : controller.extData.releaseNotesUrl),
                         icon: const Icon(Icons.public_rounded, size: 17),
-                        label: const Text('Visit Release Notes'),
+                        label: const Text('Open GitHub Releases'),
                       ),
-                      const SizedBox(width: 10),
                       OutlinedButton(
                         style: secondaryBtnStyle(p),
                         onPressed: () => Navigator.of(ctx).pop(),

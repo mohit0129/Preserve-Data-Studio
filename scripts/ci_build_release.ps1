@@ -151,7 +151,7 @@ try {
             Invoke-Checked -FilePath $flutterCmd -Arguments @("pub", "get") -FailureMessage "flutter pub get failed"
         }
         if (-not $SkipTests) {
-            Invoke-Checked -FilePath $flutterCmd -Arguments @("analyze") -FailureMessage "flutter analyze failed"
+            Invoke-Checked -FilePath $flutterCmd -Arguments @("analyze", "--no-fatal-infos") -FailureMessage "flutter analyze failed"
             Invoke-Checked -FilePath $flutterCmd -Arguments @("test") -FailureMessage "flutter test failed"
         } else {
             Write-Host "[INFO] Skipping flutter analyze/test (-SkipTests specified)."

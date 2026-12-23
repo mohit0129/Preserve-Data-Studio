@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../l10n/localization.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
+import '../modals/help_legal_modals.dart';
 import '../modals/settings_modals.dart';
 
 class SettingsView extends StatefulWidget {
@@ -631,7 +632,8 @@ class _SettingsViewState extends State<SettingsView> {
                   icon: Icons.sync_rounded,
                   iconColor: pal.accent,
                   title: 'Software Updates',
-                  subtitle: 'Release channel and automatic update checks.',
+                  subtitle:
+                      'Checks & downloads automatically from GitHub Releases; installs on restart.',
                   trailing: PillBadge(
                     text: ctrl.systemInfo.shortVersion,
                     bgColor: pal.accentSoft,
@@ -687,6 +689,47 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
                       const SizedBox(height: 10),
+                      if (ctrl.isDownloadingUpdate) ...[
+                        LinearProgressIndicator(
+                          value: ctrl.updateDownloadProgress > 0
+                              ? ctrl.updateDownloadProgress
+                              : null,
+                          color: pal.accent,
+                          backgroundColor: pal.windowBg,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Downloading update... ${(ctrl.updateDownloadProgress * 100).toStringAsFixed(0)}%',
+                          style: TextStyle(color: pal.accent, fontSize: 12),
+                        ),
+                        const SizedBox(height: 10),
+                      ] else if (ctrl.updateStatusMessage.isNotEmpty) ...[
+                        Text(
+                          ctrl.updateStatusMessage,
+                          style: TextStyle(
+                            color: ctrl.pendingUpdate != null
+                                ? pal.success
+                                : pal.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      if (ctrl.pendingUpdate != null) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          height: 36,
+                          child: ElevatedButton.icon(
+                            style: successBtnStyle(pal),
+                            onPressed: ctrl.restartAndInstallUpdate,
+                            icon: const Icon(Icons.restart_alt_rounded,
+                                size: 17),
+                            label: Text(
+                                'Restart & Install ${ctrl.pendingUpdate!.version}'),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       SizedBox(
                         width: double.infinity,
                         height: 36,
@@ -695,11 +738,11 @@ class _SettingsViewState extends State<SettingsView> {
                           onPressed: ctrl.isCheckingUpdate
                               ? null
                               : () => ctrl.triggerCheckForUpdates(
-                                  showModal: true),
+                                  showModal: true, autoDownload: true),
                           icon: const Icon(Icons.sync_rounded, size: 17),
                           label: Text(ctrl.isCheckingUpdate
-                              ? 'Checking for Updates...'
-                              : 'Check Now'),
+                              ? 'Checking GitHub...'
+                              : 'Check GitHub Now'),
                         ),
                       ),
                     ],
@@ -852,7 +895,10 @@ class _SettingsViewState extends State<SettingsView> {
                 ],
               ),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   OutlinedButton.icon(
                     style: secondaryBtnStyle(pal),
@@ -860,21 +906,28 @@ class _SettingsViewState extends State<SettingsView> {
                     icon: const Icon(Icons.edit_document, size: 16),
                     label: const Text('Open ExtData.json'),
                   ),
-                  const SizedBox(width: 10),
                   ElevatedButton.icon(
                     style: primaryBtnStyle(pal),
                     onPressed: ctrl.reloadExtData,
                     icon: const Icon(Icons.refresh_rounded, size: 16),
                     label: const Text('Reload ExtData'),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      ctrl.extData.copyright,
-                      textAlign: TextAlign.right,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: pal.textMuted, fontSize: 12),
-                    ),
+                  OutlinedButton.icon(
+                    style: secondaryBtnStyle(pal),
+                    onPressed: () => showHelpDialog(context, ctrl),
+                    icon: const Icon(Icons.help_outline_rounded, size: 16),
+                    label: const Text('Help Guide'),
+                  ),
+                  OutlinedButton.icon(
+                    style: secondaryBtnStyle(pal),
+                    onPressed: () => showTermsOfUseDialog(context, ctrl),
+                    icon: const Icon(Icons.gavel_rounded, size: 16),
+                    label: const Text('Terms of Use'),
+                  ),
+                  Text(
+                    ctrl.extData.copyright,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: pal.textMuted, fontSize: 12),
                   ),
                 ],
               ),

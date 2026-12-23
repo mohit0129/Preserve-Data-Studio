@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:preserve_data_studio/l10n/localization.dart';
 import 'package:preserve_data_studio/models/engine_models.dart';
+import 'package:preserve_data_studio/services/github_updater.dart';
 import 'package:preserve_data_studio/state/app_controller.dart';
 import 'package:preserve_data_studio/theme/app_theme.dart';
 import 'package:preserve_data_studio/ui/modals/task_progress_modal.dart';
@@ -838,5 +839,70 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Protected'), findsNWidgets(3));
+  });
+
+  test('GitHubUpdater parses repo, compares semver, and picks Windows asset', () {
+    expect(
+      GitHubUpdater.extractOwnerRepo(
+          'https://github.com/mohit0129/Preserve-Data-Studio'),
+      'mohit0129/Preserve-Data-Studio',
+    );
+    expect(GitHubUpdater.compareVersions('v4.6.0', 'v4.5.0'), greaterThan(0));
+    expect(GitHubUpdater.compareVersions('v4.5.0', 'v4.5.0'), 0);
+    expect(GitHubUpdater.compareVersions('v4.4.9', 'v4.5.0'), lessThan(0));
+
+    final picked = GitHubUpdater.selectWindowsAsset([
+      {
+        'name': 'SHA256SUMS.txt',
+        'browser_download_url': 'https://example.com/SHA256SUMS.txt',
+      },
+      {
+        'name': 'PreserveDataStudio-v4.6.0-windows-x64.zip',
+        'browser_download_url':
+            'https://example.com/PreserveDataStudio-v4.6.0-windows-x64.zip',
+      },
+    ]);
+    expect(picked?['name'], 'PreserveDataStudio-v4.6.0-windows-x64.zip');
+  });
+
+  testWidgets('Sidebar opens Help Guide and Terms of Use dialogs cleanly',
+      (WidgetTester tester) async {
+    final ctrl = _TestAppController();
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(
+          body: Row(
+            children: [
+              SidebarWidget(controller: ctrl),
+              const Expanded(child: SizedBox()),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Help'));
+    await tester.pumpAndSettle();
+    expect(find.text('Help & User Guide'), findsOneWidget);
+    expect(find.text('1. Create Your First Backup'), findsOneWidget);
+    await tester.tap(find.text('Other Tools').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Recovery & Boot Utilities'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Terms'));
+    await tester.pumpAndSettle();
+    expect(find.text('Terms of Use & Software License'), findsOneWidget);
+    expect(find.text('4. Automatic Updates from GitHub Releases'),
+        findsOneWidget);
+    await tester.tap(find.text('I Understand & Close'));
+    await tester.pumpAndSettle();
   });
 }
