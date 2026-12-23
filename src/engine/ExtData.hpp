@@ -114,6 +114,7 @@ private:
         std::vector<std::filesystem::path> list;
         auto pushBase = [&list](const std::filesystem::path& dir) {
             if (dir.empty()) return;
+            list.push_back(dir / "app_info" / "ExtData.json");
             list.push_back(dir / "ExtData.json");
             list.push_back(dir / "ExtData");
         };

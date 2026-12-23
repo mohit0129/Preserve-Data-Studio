@@ -80,7 +80,10 @@ function Resolve-ReleaseVersion {
         return $env:GITHUB_REF_NAME.Trim()
     }
 
-    $extDataPath = [System.IO.Path]::Combine($RepoRoot, "ExtData.json")
+    $extDataPath = [System.IO.Path]::Combine($RepoRoot, "app_info", "ExtData.json")
+    if (-not (Test-Path $extDataPath)) {
+        $extDataPath = [System.IO.Path]::Combine($RepoRoot, "ExtData.json")
+    }
     if (Test-Path $extDataPath) {
         try {
             $extJson = Get-Content -Path $extDataPath -Raw | ConvertFrom-Json
@@ -192,7 +195,15 @@ try {
     if (Test-Path $builtGuard) {
         Copy-Item -Path $builtGuard -Destination (Join-Path $stageBin "PreserveDataGuard.exe") -Force
     }
-    $extDataSrc = Join-Path $RepoRoot "ExtData.json"
+    $appInfoSrc = Join-Path $RepoRoot "app_info"
+    $extDataSrc = Join-Path $appInfoSrc "ExtData.json"
+    if (-not (Test-Path $extDataSrc)) {
+        $extDataSrc = Join-Path $RepoRoot "ExtData.json"
+    }
+    if (Test-Path $appInfoSrc) {
+        Copy-Item -Path $appInfoSrc -Destination (Join-Path $stageBin "app_info") -Recurse -Force
+        Copy-Item -Path $appInfoSrc -Destination (Join-Path $stageRoot "app_info") -Recurse -Force
+    }
     if (Test-Path $extDataSrc) {
         Copy-Item -Path $extDataSrc -Destination (Join-Path $stageBin "ExtData.json") -Force
         Copy-Item -Path $extDataSrc -Destination (Join-Path $stageRoot "ExtData.json") -Force

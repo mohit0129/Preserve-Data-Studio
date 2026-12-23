@@ -58,6 +58,30 @@ jobs:
         id: meta
         shell: pwsh
         run: |
+          function Parse-SemVer([string]$raw) {
+              if ($raw -match '(\d+)\.(\d+)\.(\d+)') {
+                  return [pscustomobject]@{
+                      Major = [int]$Matches[1]
+                      Minor = [int]$Matches[2]
+                      Patch = [int]$Matches[3]
+                  }
+              }
+              return $null
+          }
+
+          function Read-ExtDataVersion([string]$jsonText) {
+              try {
+                  $obj = $jsonText | ConvertFrom-Json
+                  if ($obj.shortVersion -and -not [string]::IsNullOrWhiteSpace([string]$obj.shortVersion)) {
+                      return ([string]$obj.shortVersion).Trim()
+                  }
+                  if ($obj.appVersion -and -not [string]::IsNullOrWhiteSpace([string]$obj.appVersion)) {
+                      return ([string]$obj.appVersion).Trim()
+                  }
+              } catch {}
+              return ""
+          }
+
           $shouldRelease = "false"
           $releaseTag = ""
           $isPrerelease = "false"
@@ -78,6 +102,46 @@ jobs:
               if ("${{ inputs.prerelease }}" -eq "true" -or $releaseTag -match "-") {
                   $isPrerelease = "true"
               }
+          } elseif ("${{ github.event_name }}" -eq "push") {
+              $extPath = "app_info/ExtData.json"
+              if (-not (Test-Path $extPath)) { $extPath = "ExtData.json" }
+              $newVerRaw = ""
+              if (Test-Path $extPath) {
+                  $newVerRaw = Read-ExtDataVersion (Get-Content -Path $extPath -Raw)
+              }
+
+              $beforeSha = "${{ github.event.before }}"
+              $oldVerRaw = ""
+              if (-not [string]::IsNullOrWhiteSpace($beforeSha) -and $beforeSha -ne "0000000000000000000000000000000000000000") {
+                  $oldJson = git show "${beforeSha}:app_info/ExtData.json" 2>$null
+                  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($oldJson)) {
+                      $oldJson = git show "${beforeSha}:ExtData.json" 2>$null
+                  }
+                  if (-not [string]::IsNullOrWhiteSpace($oldJson)) {
+                      $oldVerRaw = Read-ExtDataVersion ($oldJson -join "`n")
+                  }
+              }
+
+              Write-Host "[INFO] ExtData version comparison: '$oldVerRaw' -> '$newVerRaw'"
+              $newVer = Parse-SemVer $newVerRaw
+              $oldVer = Parse-SemVer $oldVerRaw
+
+              # Only build & publish release when version increases by >= 0.1.0 (major or minor bump).
+              # Patch bumps (e.g., 1.0.0 -> 1.0.1 or 1.0.58) only run tests.
+              if ($null -ne $newVer -and $null -ne $oldVer) {
+                  $isMinorOrMajorBump = ($newVer.Major -gt $oldVer.Major) -or `
+                                        (($newVer.Major -eq $oldVer.Major) -and ($newVer.Minor -gt $oldVer.Minor))
+                  if ($isMinorOrMajorBump) {
+                      $shouldRelease = "true"
+                      $releaseTag = "v$($newVer.Major).$($newVer.Minor).$($newVer.Patch)"
+                      $buildVersion = $releaseTag
+                      Write-Host "[INFO] Minor/major version bump detected! Will build and publish $releaseTag."
+                  } else {
+                      Write-Host "[INFO] Version change is less than 0.1.0 (patch or unchanged). Running tests only."
+                  }
+              } else {
+                  Write-Host "[INFO] No valid baseline/new semver bump detected. Running tests only."
+              }
           }
 
           Add-Content -Path $env:GITHUB_OUTPUT -Value "should_release=$shouldRelease"
@@ -85,11 +149,50 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_version=$buildVersion"
 
-      - name: Run C++ CTest, Flutter Tests, Windows Build & Package Release
-        id: build
+      - name: Run C++ Engine Build & CTest Suite
         shell: pwsh
         run: |
-          & .\scripts\ci_build_release.ps1 -Version "${{ steps.meta.outputs.build_version }}" -Configuration Release
+          $cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+          $ctestExe = (Get-Command ctest -ErrorAction SilentlyContinue).Source
+          if (-not $cmakeExe -or -not $ctestExe) {
+              $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+              $vsPath = & $vsWhere -latest -products * -property installationPath
+              $binDir = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+              $cmakeExe = Join-Path $binDir "cmake.exe"
+              $ctestExe = Join-Path $binDir "ctest.exe"
+          }
+          & $cmakeExe -S . -B build -A x64 -DBUILD_IMGUI_APP=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cmakeExe --build build --config Release --target test_engine --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $ctestExe --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Flutter Static Analysis & Widget Tests
+        shell: pwsh
+        run: |
+          $env:NO_PROXY = "127.0.0.1,localhost"
+          Push-Location flutter_ui
+          try {
+              flutter pub get --offline
+              if ($LASTEXITCODE -ne 0) {
+                  flutter pub get
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+              flutter analyze --no-fatal-infos
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              flutter test
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+              Pop-Location
+          }
+
+      - name: Build Windows Release & Package (only on >= 0.1.0 bump / tag / manual release)
+        id: build
+        if: steps.meta.outputs.should_release == 'true'
+        shell: pwsh
+        run: |
+          & .\scripts\ci_build_release.ps1 -Version "${{ steps.meta.outputs.build_version }}" -Configuration Release -SkipTests
 
       - name: Upload CTest log
         if: always()
@@ -101,6 +204,7 @@ jobs:
           retention-days: 14
 
       - name: Upload tested build artifacts
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: PreserveDataStudio-windows-x64

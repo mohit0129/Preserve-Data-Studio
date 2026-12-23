@@ -471,9 +471,13 @@ class AppController extends ChangeNotifier {
   }
 
   void openExtDataFile() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final appInfoPath = '$exeDir\\app_info\\ExtData.json';
     final path = extData.loadedFromPath.isNotEmpty
         ? extData.loadedFromPath
-        : '${File(Platform.resolvedExecutable).parent.path}\\ExtData.json';
+        : (File(appInfoPath).existsSync()
+            ? appInfoPath
+            : '$exeDir\\ExtData.json');
     openPathOrUrl(path);
   }
 

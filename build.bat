@@ -34,7 +34,13 @@ set RELEASE_DIR=flutter_ui\build\windows\x64\runner\Release
 copy /Y "%RELEASE_DIR%\PreserveDataStudio.exe" "bin\PreserveDataStudio.exe" >nul
 copy /Y "%RELEASE_DIR%\preserve_engine.dll" "bin\preserve_engine.dll" >nul
 if exist "%RELEASE_DIR%\PreserveDataGuard.exe" copy /Y "%RELEASE_DIR%\PreserveDataGuard.exe" "bin\PreserveDataGuard.exe" >nul
-if exist "ExtData.json" copy /Y "ExtData.json" "bin\ExtData.json" >nul
+if exist "app_info\ExtData.json" (
+    copy /Y "app_info\ExtData.json" "bin\ExtData.json" >nul
+    if not exist "bin\app_info" mkdir "bin\app_info"
+    xcopy /E /I /Y "app_info" "bin\app_info" >nul
+) else if exist "ExtData.json" (
+    copy /Y "ExtData.json" "bin\ExtData.json" >nul
+)
 copy /Y "%RELEASE_DIR%\flutter_windows.dll" "bin\flutter_windows.dll" >nul
 if exist "bin\data" rmdir /S /Q "bin\data"
 xcopy /E /I /Y "%RELEASE_DIR%\data" "bin\data" >nul
