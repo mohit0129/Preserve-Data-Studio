@@ -1,0 +1,6 @@
+#include <windows.h>
+
+#define IDI_APP_ICON 101
+
+// Application logo icon embedded into the executable and used for Explorer / Taskbar / .pdi association
+IDI_APP_ICON ICON "app_icon.ico"

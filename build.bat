@@ -2,58 +2,50 @@
 setlocal enabledelayedexpansion
 
 echo ========================================================
-echo    BUILDING PRESERVE DATA STUDIO NATIVE C++ (MSVC 2026)
+echo    BUILDING PRESERVE DATA STUDIO (FLUTTER UI + C++20)
 echo ========================================================
 
-call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 cd /d "%~dp0"
 
-if not exist bin mkdir bin
+where flutter >nul 2>nul
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Flutter CLI not found in PATH. Install Flutter Windows SDK first.
+    exit /b 1
+)
 
-cl /nologo /std:c++20 /EHsc /O2 /MD /W3 /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE ^
-   src\main.cpp ^
-   src\ui\AppUI.cpp ^
-   src\ui\Localization.cpp ^
-   src\engine\CryptoHash.cpp ^
-   src\engine\Compressor.cpp ^
-   src\engine\Catalog.cpp ^
-   src\engine\BackupEngine.cpp ^
-   src\engine\RestoreEngine.cpp ^
-   src\engine\HealthChecker.cpp ^
-   src\engine\ActivityLog.cpp ^
-   src\engine\TaskScheduler.cpp ^
-   src\engine\ShellAssociation.cpp ^
-   src\engine\RangeCoder.cpp ^
-   src\engine\LzmaEngine.cpp ^
-   src\engine\FastCDC.cpp ^
-   src\engine\DeltaEngine.cpp ^
-   src\engine\FormatFilter.cpp ^
-   third_party\imgui\imgui.cpp ^
-   third_party\imgui\imgui_draw.cpp ^
-   third_party\imgui\imgui_tables.cpp ^
-   third_party\imgui\imgui_widgets.cpp ^
-   third_party\imgui\imgui_demo.cpp ^
-   third_party\imgui\backends\imgui_impl_win32.cpp ^
-   third_party\imgui\backends\imgui_impl_dx11.cpp ^
-   third_party\miniz\miniz.c ^
-   third_party\miniz\miniz_tdef.c ^
-   third_party\miniz\miniz_tinfl.c ^
-   third_party\miniz\miniz_zip.c ^
-   /Ithird_party\imgui ^
-   /Ithird_party\imgui\backends ^
-   /Ithird_party\json ^
-   /Ithird_party\miniz ^
-   /Isrc ^
-   /link /SUBSYSTEM:WINDOWS /ENTRY:WinMainCRTStartup ^
-   d3d11.lib dxgi.lib d3dcompiler.lib bcrypt.lib shell32.lib ole32.lib user32.lib gdi32.lib gdiplus.lib comctl32.lib advapi32.lib ^
-   /OUT:bin\PreserveDataStudio.exe
+pushd flutter_ui
+call flutter pub get --offline >nul 2>nul
+if %ERRORLEVEL% NEQ 0 (
+    call flutter pub get
+)
+call flutter build windows --release --no-pub --no-tree-shake-icons
+set BUILD_RC=%ERRORLEVEL%
+popd
+
+if %BUILD_RC% NEQ 0 (
+    echo.
+    echo [ERROR] Flutter Windows Release build failed with error code %BUILD_RC%
+    exit /b %BUILD_RC%
+)
+
+if not exist bin mkdir bin
+set RELEASE_DIR=flutter_ui\build\windows\x64\runner\Release
+
+copy /Y "%RELEASE_DIR%\PreserveDataStudio.exe" "bin\PreserveDataStudio.exe" >nul
+copy /Y "%RELEASE_DIR%\preserve_engine.dll" "bin\preserve_engine.dll" >nul
+if exist "%RELEASE_DIR%\PreserveDataGuard.exe" copy /Y "%RELEASE_DIR%\PreserveDataGuard.exe" "bin\PreserveDataGuard.exe" >nul
+if exist "ExtData.json" copy /Y "ExtData.json" "bin\ExtData.json" >nul
+copy /Y "%RELEASE_DIR%\flutter_windows.dll" "bin\flutter_windows.dll" >nul
+if exist "bin\data" rmdir /S /Q "bin\data"
+xcopy /E /I /Y "%RELEASE_DIR%\data" "bin\data" >nul
 
 if %ERRORLEVEL% EQU 0 (
     echo.
     echo ========================================================
-    echo  [SUCCESS] PreserveDataStudio.exe built cleanly in bin\PreserveDataStudio.exe
+    echo  [SUCCESS] PreserveDataStudio.exe deployed to bin\PreserveDataStudio.exe
     echo ========================================================
 ) else (
     echo.
-    echo [ERROR] Build failed with error code %ERRORLEVEL%
+    echo [ERROR] Failed to copy build outputs to bin\
+    exit /b 1
 )

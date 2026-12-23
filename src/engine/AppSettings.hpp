@@ -17,6 +17,7 @@ public:
 
     struct SettingsData {
         std::string defaultDestinationDirectory = "C:\\PreserveData_Backups";
+        std::string defaultArchiveOpenDirectory = "";
         int themeId = 0; // 0 = Obsidian Dark, 1 = Modern Light, 2 = Midnight Cyber
         std::string languageCode = "en"; // en, es, fr, de, ja, zh, hi
         int defaultCompressionLevel = 4; // 0=Store, 1=Fast, 2=Standard, 3=Maximum, 4=Ultra-Max LZMA2 9e
@@ -63,6 +64,8 @@ public:
 
             if (key == "defaultDestinationDirectory") {
                 m_data.defaultDestinationDirectory = UnescapeJson(val);
+            } else if (key == "defaultArchiveOpenDirectory") {
+                m_data.defaultArchiveOpenDirectory = UnescapeJson(val);
             } else if (key == "themeId") {
                 m_data.themeId = std::atoi(val.c_str());
             } else if (key == "languageCode") {
@@ -108,6 +111,12 @@ public:
         }
     }
 
+    void SetDefaultArchiveOpenDirectory(const std::string& dir) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_data.defaultArchiveOpenDirectory = dir;
+        SaveInternal();
+    }
+
     void SetTheme(int themeId) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_data.themeId = themeId;
@@ -143,6 +152,7 @@ private:
 
         file << "{\n";
         file << "  \"defaultDestinationDirectory\": \"" << EscapeJson(m_data.defaultDestinationDirectory) << "\",\n";
+        file << "  \"defaultArchiveOpenDirectory\": \"" << EscapeJson(m_data.defaultArchiveOpenDirectory) << "\",\n";
         file << "  \"themeId\": " << m_data.themeId << ",\n";
         file << "  \"languageCode\": \"" << m_data.languageCode << "\",\n";
         file << "  \"defaultCompressionLevel\": " << m_data.defaultCompressionLevel << ",\n";

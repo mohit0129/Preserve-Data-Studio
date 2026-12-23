@@ -1,0 +1,21 @@
+{
+  "appName": "Preserve Data Studio",
+  "appDisplayTitle": "Preserve Data Studio Free V1.0.0",
+  "appVersion": "v4.5.0 Enterprise",
+  "shortVersion": "v4.5.0",
+  "buildDate": "2026-08-28",
+  "publisher": "Preserve Data Software",
+  "websiteUrl": "https://preservedata.studio",
+  "downloadUrl": "https://preservedata.studio/download",
+  "releaseNotesUrl": "https://preservedata.studio/releases",
+  "documentationUrl": "https://preservedata.studio/docs",
+  "githubUrl": "https://github.com/preservedata/preserve-data-studio",
+  "supportEmail": "support@preservedata.studio",
+  "supportPhone": "",
+  "communityUrl": "",
+  "notInstalledTitle": "Preserve Data Studio - Software Not Installed",
+  "notInstalledMessage": "Preserve Data Studio is not installed in this system. Install the software and try again later.",
+  "downloadButtonLabel": "Download & Install Software",
+  "notInstalledFooterLinkLabel": "Install Software / Download Link",
+  "copyright": "Copyright (c) 2026 Preserve Data Studio"
+}

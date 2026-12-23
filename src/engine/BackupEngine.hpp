@@ -7,6 +7,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <chrono>
 #include "Catalog.hpp"
 #include "Compressor.hpp"
 
@@ -63,6 +64,11 @@ struct TaskProgress {
     std::atomic<int64_t> remainingSec{0};
     std::atomic<int64_t> startEpochMs{0};
     std::atomic<int64_t> endEpochMs{0};
+    std::atomic<int64_t> pausedAccumMs{0};
+    std::atomic<int64_t> pauseStartEpochMs{0};
+    std::atomic<double> frozenSpeedMBs{0.0};
+    std::atomic<int64_t> frozenRemSec{-1};
+    mutable std::mutex pauseMutex;
 
     mutable std::mutex stringMutex;
     std::string currentFileName;
@@ -70,6 +76,55 @@ struct TaskProgress {
     std::string errorMessage;
     std::string createdArchivePath;
     BackupManifest createdManifest;
+
+    static int64_t NowSteadyMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+    }
+
+    int64_t GetActiveElapsedMs() const {
+        if (!isRunning.load()) {
+            int64_t el = elapsedMs.load();
+            if (el == 0 && endEpochMs.load() > startEpochMs.load()) {
+                el = (endEpochMs.load() - startEpochMs.load()) - pausedAccumMs.load();
+            }
+            return el > 0 ? el : 0;
+        }
+        if (isPaused.load()) {
+            int64_t pStart = pauseStartEpochMs.load();
+            if (pStart > 0) {
+                int64_t act = (pStart - startEpochMs.load()) - pausedAccumMs.load();
+                return act > 0 ? act : 0;
+            }
+            int64_t el = elapsedMs.load();
+            return el > 0 ? el : 0;
+        }
+        int64_t act = (NowSteadyMs() - startEpochMs.load()) - pausedAccumMs.load();
+        return act > 0 ? act : 0;
+    }
+
+    void TogglePause() {
+        std::lock_guard<std::mutex> lk(pauseMutex);
+        int64_t now = NowSteadyMs();
+        if (!isPaused.load()) {
+            int64_t act = (now - startEpochMs.load()) - pausedAccumMs.load();
+            if (act < 0) act = 0;
+            pauseStartEpochMs = now;
+            elapsedMs = act;
+            elapsedSec = (act + 500) / 1000;
+            frozenSpeedMBs = speedMBs.load();
+            frozenRemSec = remainingSec.load();
+            isPaused = true;
+        } else {
+            int64_t pStart = pauseStartEpochMs.load();
+            if (pStart > 0 && now > pStart) {
+                pausedAccumMs.fetch_add(now - pStart);
+            }
+            pauseStartEpochMs = 0;
+            isPaused = false;
+        }
+    }
 
     void Reset() {
         status = TaskStatus::Idle;
@@ -84,9 +139,13 @@ struct TaskProgress {
         speedMBs = 0.0;
         elapsedSec = 0;
         elapsedMs = 0;
-        remainingSec = 0;
-        startEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        remainingSec = -1;
+        startEpochMs = NowSteadyMs();
         endEpochMs = 0;
+        pausedAccumMs = 0;
+        pauseStartEpochMs = 0;
+        frozenSpeedMBs = 0.0;
+        frozenRemSec = -1;
         std::lock_guard<std::mutex> lock(stringMutex);
         currentFileName.clear();
         statusMessage.clear();

@@ -1,0 +1,157 @@
+name: CI/CD - Build, Test & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version tag to publish a GitHub Release (e.g., v4.5.1). Leave empty for CI build & test only."
+        required: false
+        type: string
+      prerelease:
+        description: "Mark manual release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-and-test:
+    name: Build & Test (Windows x64)
+    runs-on: windows-latest
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      build_version: ${{ steps.build.outputs.version }}
+      zip_name: ${{ steps.build.outputs.zip_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Flutter Windows SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+
+      - name: Determine build & release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $shouldRelease = "false"
+          $releaseTag = ""
+          $isPrerelease = "false"
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $buildVersion = "ci-$shortSha"
+
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}".StartsWith("refs/tags/v")) {
+              $shouldRelease = "true"
+              $releaseTag = "${{ github.ref_name }}"
+              $buildVersion = $releaseTag
+              if ($releaseTag -match "-") {
+                  $isPrerelease = "true"
+              }
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace("${{ inputs.release_tag }}")) {
+              $shouldRelease = "true"
+              $releaseTag = "${{ inputs.release_tag }}".Trim()
+              $buildVersion = $releaseTag
+              if ("${{ inputs.prerelease }}" -eq "true" -or $releaseTag -match "-") {
+                  $isPrerelease = "true"
+              }
+          }
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "should_release=$shouldRelease"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "release_tag=$releaseTag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "build_version=$buildVersion"
+
+      - name: Run C++ CTest, Flutter Tests, Windows Build & Package Release
+        id: build
+        shell: pwsh
+        run: |
+          & .\scripts\ci_build_release.ps1 -Version "${{ steps.meta.outputs.build_version }}" -Configuration Release
+
+      - name: Upload CTest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctest-logs
+          path: build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload tested build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PreserveDataStudio-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build-and-test
+    if: needs.build-and-test.outputs.should_release == 'true'
+    runs-on: windows-latest
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: PreserveDataStudio-windows-x64
+          path: dist
+
+      - name: Prepare release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.build-and-test.outputs.release_tag }}"
+          $zipName = "${{ needs.build-and-test.outputs.zip_name }}"
+          $checksums = Get-Content -Path "dist/SHA256SUMS.txt" -Raw
+
+          $notes = @(
+              "## Preserve Data Studio $tag",
+              "",
+              "### Downloads (Windows x64)",
+              "- **Portable Application Package:** ``$zipName`` - Extract the archive and launch ``bin\PreserveDataStudio.exe`` (includes the C++20 ``preserve_engine.dll``, Flutter runtime, ``resources\``, and ``register_association.bat`` for ``.pdi`` file association).",
+              "",
+              "### SHA-256 Checksum",
+              '```text',
+              $checksums.Trim(),
+              '```'
+          ) -join "`n"
+
+          [System.IO.File]::WriteAllText((Join-Path $PWD "release_notes.md"), $notes, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-and-test.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: Preserve Data Studio ${{ needs.build-and-test.outputs.release_tag }}
+          body_path: release_notes.md
+          generate_release_notes: true
+          prerelease: ${{ needs.build-and-test.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.build-and-test.outputs.is_prerelease == 'true' && 'false' || 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*

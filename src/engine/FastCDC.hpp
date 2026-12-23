@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
-#include <memory>
+#include <array>
 
 namespace PreserveData {
 
@@ -15,11 +15,26 @@ struct ChunkInfo {
     uint32_t chunkUid;
 };
 
+struct ChunkBoundary {
+    size_t offset;
+    uint32_t length;
+};
+
 class FastCDC {
 public:
-    static const uint32_t DEFAULT_MIN_CHUNK = 8192;       // 8 KB
-    static const uint32_t DEFAULT_AVG_CHUNK = 65536;      // 64 KB
-    static const uint32_t DEFAULT_MAX_CHUNK = 1048576;    // 1 MB
+    static constexpr uint32_t DEFAULT_MIN_CHUNK = 16384;   // 16 KB
+    static constexpr uint32_t DEFAULT_AVG_CHUNK = 65536;   // 64 KB
+    static constexpr uint32_t DEFAULT_MAX_CHUNK = 262144;  // 256 KB
+
+    // Ultra-fast boundary detection only (no heap hash allocation)
+    static void CutBoundaries(
+        const uint8_t* data,
+        size_t size,
+        std::vector<ChunkBoundary>& outBoundaries,
+        uint32_t minChunk = DEFAULT_MIN_CHUNK,
+        uint32_t avgChunk = DEFAULT_AVG_CHUNK,
+        uint32_t maxChunk = DEFAULT_MAX_CHUNK
+    );
 
     // Cuts a continuous byte buffer into content-defined chunks using FastCDC Gear algorithm
     static std::vector<ChunkInfo> CutChunks(
@@ -30,8 +45,9 @@ public:
         uint32_t maxChunk = DEFAULT_MAX_CHUNK
     );
 
-    // High-performance 256-bit hash for chunk indexing (BLAKE3-compatible structure)
+    // High-performance 256-bit hash for chunk indexing
     static std::string ComputeChunkDigest(const uint8_t* data, size_t size);
+    static void ComputeChunkDigestRaw(const uint8_t* data, size_t size, uint8_t outDigest[32]);
 
     // Global chunk deduplicator across files and past backups
     class Deduplicator {
@@ -41,7 +57,6 @@ public:
         // Ingests a file or stream, returning list of chunk UIDs (reusing existing unique chunks)
         std::vector<uint32_t> IngestStream(const uint8_t* data, size_t size, std::vector<ChunkInfo>& outChunkInfos);
 
-        // Access the unique chunk pool
         const std::vector<uint8_t>& GetUniqueChunkPool() const { return m_uniquePool; }
         const std::vector<uint32_t>& GetUniqueChunkLengths() const { return m_uniqueLengths; }
         const std::vector<uint64_t>& GetUniqueChunkOffsets() const { return m_uniqueOffsets; }

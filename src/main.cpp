@@ -58,10 +58,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // Initialize GDI+ for image / texture decoding
     PreserveData::TextureLoader::InitGDIPlus(g_gdiplusToken);
 
-    // Load Application Icon (Resolves from cwd, bin/resources, or parent resources)
-    std::wstring resolvedIcoPath = PreserveData::TextureLoader::ResolveAssetPath(L"resources\\app_icon.ico");
-    HICON hAppIcon = (HICON)LoadImageW(NULL, resolvedIcoPath.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
-    HICON hAppIconSm = (HICON)LoadImageW(NULL, resolvedIcoPath.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+    // Load Application Icon (embedded resource first, then resources/app_icon.ico fallback)
+    HICON hAppIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+    HICON hAppIconSm = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    if (!hAppIcon || !hAppIconSm) {
+        std::wstring resolvedIcoPath = PreserveData::TextureLoader::ResolveAssetPath(L"resources\\app_icon.ico");
+        if (!hAppIcon) hAppIcon = (HICON)LoadImageW(NULL, resolvedIcoPath.c_str(), IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
+        if (!hAppIconSm) hAppIconSm = (HICON)LoadImageW(NULL, resolvedIcoPath.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+    }
 
     // Register Window Class
     WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance, hAppIcon, NULL, NULL, NULL, L"PreserveDataStudioWindowClass", hAppIconSm };
@@ -110,8 +114,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 1;
     }
 
-    // Load GPU Logo Texture (tries resources\logo.png, resources\app_icon.png, resources\app_icon.ico, hAppIcon, then procedural shield)
-    g_pLogoTextureSRV = PreserveData::TextureLoader::LoadTextureFromFile(g_pd3dDevice, L"resources\\logo.png", g_LogoTextureWidth, g_LogoTextureHeight);
+    // Load GPU Logo Texture (tries resources\Preserve.png, resources\logo.png, resources\app_icon.png, resources\app_icon.ico, hAppIcon, then procedural shield)
+    g_pLogoTextureSRV = PreserveData::TextureLoader::LoadTextureFromFile(g_pd3dDevice, L"resources\\Preserve.png", g_LogoTextureWidth, g_LogoTextureHeight);
+    if (!g_pLogoTextureSRV) {
+        g_pLogoTextureSRV = PreserveData::TextureLoader::LoadTextureFromFile(g_pd3dDevice, L"resources\\logo.png", g_LogoTextureWidth, g_LogoTextureHeight);
+    }
     if (!g_pLogoTextureSRV) {
         g_pLogoTextureSRV = PreserveData::TextureLoader::LoadTextureFromFile(g_pd3dDevice, L"resources\\app_icon.png", g_LogoTextureWidth, g_LogoTextureHeight);
     }
@@ -164,16 +171,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     std::string fontsDir = std::string(utf8WinDir) + "\\Fonts\\";
 
     std::string segoePath = fontsDir + "segoeui.ttf";
+    std::string segoeSemiPath = fontsDir + "seguisb.ttf";
     std::string segoeBoldPath = fontsDir + "segoeuib.ttf";
     std::string consolasPath = fontsDir + "consola.ttf";
     std::string segmdl2Path = fontsDir + "segmdl2.ttf";
 
-    // Calibrated sleek and balanced font sizes (scaled by DPI)
-    float sizeRegular = 16.0f * dpiScale;
-    float sizeBold    = 17.0f * dpiScale;
-    float sizeHeader  = 21.0f * dpiScale;
-    float sizeTitle   = 25.0f * dpiScale;
-    float sizeMono    = 14.5f * dpiScale;
+    // Calibrated sleek and balanced typography hierarchy (scaled by DPI)
+    float sizeRegular = 15.5f * dpiScale;
+    float sizeBold    = 16.5f * dpiScale;
+    float sizeHeader  = 22.0f * dpiScale;
+    float sizeTitle   = 26.0f * dpiScale;
+    float sizeMono    = 14.0f * dpiScale;
 
     static const ImWchar icon_ranges[] = {
         0xE700, 0xF8FF, // Private Use Area for Segoe MDL2 vector icons
@@ -185,24 +193,30 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     iconCfg.PixelSnapH = true;
     iconCfg.OversampleH = 3;
     iconCfg.OversampleV = 2;
-    iconCfg.GlyphOffset = ImVec2(0.0f, 1.0f);
+    iconCfg.GlyphOffset = ImVec2(0.0f, 1.5f);
 
     if (std::filesystem::exists(segoePath)) {
         PreserveData::g_AppFonts.Regular = io.Fonts->AddFontFromFileTTF(segoePath.c_str(), sizeRegular, &fontCfg);
         if (std::filesystem::exists(segmdl2Path)) {
-            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeRegular * 0.95f, &iconCfg, icon_ranges);
+            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeRegular * 0.92f, &iconCfg, icon_ranges);
+        }
+    }
+    const std::string& boldPath = std::filesystem::exists(segoeSemiPath) ? segoeSemiPath : segoeBoldPath;
+    if (std::filesystem::exists(boldPath)) {
+        PreserveData::g_AppFonts.Bold = io.Fonts->AddFontFromFileTTF(boldPath.c_str(), sizeBold, &fontCfg);
+        if (std::filesystem::exists(segmdl2Path)) {
+            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeBold * 0.92f, &iconCfg, icon_ranges);
         }
     }
     if (std::filesystem::exists(segoeBoldPath)) {
-        PreserveData::g_AppFonts.Bold = io.Fonts->AddFontFromFileTTF(segoeBoldPath.c_str(), sizeBold, &fontCfg);
-        if (std::filesystem::exists(segmdl2Path)) {
-            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeBold * 0.95f, &iconCfg, icon_ranges);
-        }
         PreserveData::g_AppFonts.Header = io.Fonts->AddFontFromFileTTF(segoeBoldPath.c_str(), sizeHeader, &fontCfg);
         if (std::filesystem::exists(segmdl2Path)) {
-            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeHeader * 0.95f, &iconCfg, icon_ranges);
+            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeHeader * 0.90f, &iconCfg, icon_ranges);
         }
         PreserveData::g_AppFonts.Title = io.Fonts->AddFontFromFileTTF(segoeBoldPath.c_str(), sizeTitle, &fontCfg);
+        if (std::filesystem::exists(segmdl2Path)) {
+            io.Fonts->AddFontFromFileTTF(segmdl2Path.c_str(), sizeTitle * 0.90f, &iconCfg, icon_ranges);
+        }
     }
     if (std::filesystem::exists(consolasPath)) {
         PreserveData::g_AppFonts.Monospace = io.Fonts->AddFontFromFileTTF(consolasPath.c_str(), sizeMono, &fontCfg);

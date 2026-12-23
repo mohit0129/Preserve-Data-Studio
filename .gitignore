@@ -1,0 +1,24 @@
+# Build & compiler artifacts
+build/
+dist/
+bin/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+
+# Runtime & test outputs
+imgui.ini
+test_sandbox/
+PreserveData_data/
+*.pdi
+
+# Flutter build & ephemeral files
+flutter_ui/build/
+flutter_ui/.dart_tool/
+flutter_ui/.flutter-plugins-dependencies
+flutter_ui/windows/flutter/ephemeral/
+

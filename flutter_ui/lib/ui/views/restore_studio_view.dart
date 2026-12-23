@@ -1,0 +1,543 @@
+import 'package:flutter/material.dart';
+import '../../models/engine_models.dart';
+import '../../state/app_controller.dart';
+import '../../theme/app_theme.dart';
+
+class RestoreStudioView extends StatefulWidget {
+  final AppController controller;
+  const RestoreStudioView({super.key, required this.controller});
+
+  @override
+  State<RestoreStudioView> createState() => _RestoreStudioViewState();
+}
+
+class _RestoreStudioViewState extends State<RestoreStudioView> {
+  late final TextEditingController _archiveCtrl;
+  late final TextEditingController _destCtrl;
+  late final TextEditingController _passCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final c = widget.controller;
+    _archiveCtrl = TextEditingController(text: c.restoreArchivePath);
+    _destCtrl = TextEditingController(text: c.restoreDestDir);
+    _passCtrl = TextEditingController(text: c.restorePassword);
+  }
+
+  @override
+  void didUpdateWidget(covariant RestoreStudioView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final c = widget.controller;
+    if (_archiveCtrl.text != c.restoreArchivePath) {
+      _archiveCtrl.text = c.restoreArchivePath;
+    }
+    if (_destCtrl.text != c.restoreDestDir) {
+      _destCtrl.text = c.restoreDestDir;
+    }
+    if (_passCtrl.text != c.restorePassword) {
+      _passCtrl.text = c.restorePassword;
+    }
+  }
+
+  @override
+  void dispose() {
+    _archiveCtrl.dispose();
+    _destCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final pal = ctrl.palette;
+    final manifest = ctrl.loadedRestoreManifest;
+    final selStats = ctrl.countSelectedRestoreFiles();
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PageHeader(
+            title: 'Restore Studio & Time Travel Explorer',
+            subtitle:
+                'Load any backup archive, inspect its file tree, and perform granular selective or full restoration.',
+            accentColor: pal.success,
+            pal: pal,
+          ),
+
+          // Top: Archive Loader Card
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: pal.cardBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: pal.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  'Archive File:',
+                  style: TextStyle(
+                      color: pal.textSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _archiveCtrl,
+                    onChanged: (v) => ctrl.restoreArchivePath = v,
+                    decoration: const InputDecoration(
+                        hintText: 'Select a .pdi, .zip, or .pvault archive...'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 200,
+                  child: TextField(
+                    key: const Key('restore_password_field'),
+                    controller: _passCtrl,
+                    obscureText: true,
+                    onChanged: (v) => ctrl.restorePassword = v,
+                    onSubmitted: (_) => ctrl.loadRestoreManifest(),
+                    decoration: const InputDecoration(
+                        hintText: 'Password (if encrypted)'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  style: secondaryBtnStyle(pal),
+                  onPressed: () {
+                    final chosen =
+                        ctrl.pickSingleArchive('Select Backup File to Restore');
+                    if (chosen != null) {
+                      _archiveCtrl.text = chosen;
+                      ctrl.restoreArchivePath = chosen;
+                    }
+                  },
+                  icon: const Icon(Icons.folder_open_rounded, size: 16),
+                  label: const Text('Browse...'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  style: primaryBtnStyle(pal),
+                  onPressed: ctrl.isLoadingManifest
+                      ? null
+                      : () => ctrl.loadRestoreManifest(),
+                  icon: const Icon(Icons.search_rounded, size: 17),
+                  label: Text(
+                      ctrl.isLoadingManifest ? 'Loading...' : 'Load Archive'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          if (manifest != null) ...[
+            // Snapshot Banner
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: pal.cardHighlight,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: pal.accent.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: Row(
+                      children: [
+                        Icon(Icons.verified_user_rounded,
+                            size: 17, color: pal.accent),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Snapshot: ${manifest.backupId}',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: pal.accent,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    flex: 3,
+                    child: Text(
+                      'Created: ${manifest.timestampIso}',
+                      style: TextStyle(color: pal.textSecondary, fontSize: 13),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 3,
+                    child: Text(
+                      'Total: ${manifest.fileCount} files (${formatBytes(manifest.totalOriginalBytes)})',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        color: pal.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // 2-Column Interactive Tree & Restore Policies
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    flex: 56,
+                    child: Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: pal.cardBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: pal.borderSubtle),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Select Items to Restore:',
+                                  style: TextStyle(
+                                    color: pal.textPrimary,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              OutlinedButton(
+                                style: secondaryBtnStyle(pal),
+                                onPressed: () => ctrl.setRestoreTreeSelection(
+                                    manifest.rootNode, true),
+                                child: const Text('Select All'),
+                              ),
+                              const SizedBox(width: 6),
+                              OutlinedButton(
+                                style: secondaryBtnStyle(pal),
+                                onPressed: () => ctrl.setRestoreTreeSelection(
+                                    manifest.rootNode, false),
+                                child: const Text('Deselect All'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Divider(height: 1, color: pal.borderSubtle),
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: ListView(
+                              children: _buildRestoreTree(
+                                  manifest.rootNode.children, 0, ctrl),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    flex: 44,
+                    child: Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: pal.cardBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: pal.borderSubtle),
+                      ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CardTitleRow(
+                              icon: Icons.restore_rounded,
+                              title: 'Restore Policies',
+                              accentColor: pal.accent,
+                              pal: pal,
+                            ),
+                            const SizedBox(height: 12),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () => setState(() =>
+                                  ctrl.restoreToOriginal =
+                                      !ctrl.restoreToOriginal),
+                              child: Row(
+                                children: [
+                                  Checkbox(
+                                    value: ctrl.restoreToOriginal,
+                                    onChanged: (v) => setState(() =>
+                                        ctrl.restoreToOriginal = v ?? false),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      'Restore to original file locations',
+                                      style: TextStyle(
+                                          color: pal.textPrimary, fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (!ctrl.restoreToOriginal) ...[
+                              const SizedBox(height: 10),
+                              Text('Custom Destination Directory:',
+                                  style: TextStyle(
+                                      color: pal.textSecondary,
+                                      fontSize: 12.5)),
+                              const SizedBox(height: 5),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _destCtrl,
+                                      onChanged: (v) {
+                                        ctrl.restoreDestDir = v;
+                                        ctrl.setDefaultDestination(v);
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  OutlinedButton.icon(
+                                    style: secondaryBtnStyle(pal),
+                                    onPressed: () {
+                                      final chosen = ctrl.pickFolder(
+                                          'Select Restore Destination Directory');
+                                      if (chosen.isNotEmpty) {
+                                        _destCtrl.text = chosen;
+                                        ctrl.restoreDestDir = chosen;
+                                        ctrl.setDefaultDestination(chosen);
+                                      }
+                                    },
+                                    icon: const Icon(Icons.folder_open_rounded,
+                                        size: 16),
+                                    label: const Text('Browse...'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            Divider(height: 1, color: pal.borderSubtle),
+                            const SizedBox(height: 12),
+                            Text('Collision Resolution (Existing Files):',
+                                style: TextStyle(
+                                    color: pal.textSecondary, fontSize: 12.5)),
+                            const SizedBox(height: 4),
+                            RadioGroup<int>(
+                              groupValue: ctrl.restoreConflictPolicy,
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setState(
+                                      () => ctrl.restoreConflictPolicy = v);
+                                }
+                              },
+                              child: Column(
+                                children: [
+                                  _ConflictRadio(
+                                      value: 0,
+                                      label: 'Overwrite Existing',
+                                      pal: pal),
+                                  _ConflictRadio(
+                                      value: 1,
+                                      label: 'Skip Existing',
+                                      pal: pal),
+                                  _ConflictRadio(
+                                      value: 2,
+                                      label: 'Keep Both (Timestamped rename)',
+                                      pal: pal),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () => setState(() =>
+                                  ctrl.restoreVerifyHash =
+                                      !ctrl.restoreVerifyHash),
+                              child: Row(
+                                children: [
+                                  Checkbox(
+                                    value: ctrl.restoreVerifyHash,
+                                    onChanged: (v) => setState(() =>
+                                        ctrl.restoreVerifyHash = v ?? true),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      'Verify SHA-256 Checksums after restore',
+                                      style: TextStyle(
+                                          color: pal.textPrimary, fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (manifest.isEncrypted) ...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Icon(Icons.lock_rounded,
+                                      size: 14, color: pal.warning),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Encrypted archive — using password from loader bar above.',
+                                      style: TextStyle(
+                                          color: pal.textSecondary,
+                                          fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            Divider(height: 1, color: pal.borderSubtle),
+                            const SizedBox(height: 14),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 42,
+                              child: ElevatedButton.icon(
+                                style: primaryBtnStyle(pal),
+                                onPressed: ctrl.startRestoreJob,
+                                icon:
+                                    const Icon(Icons.restore_rounded, size: 18),
+                                label: Text(
+                                  'RESTORE SELECTED (${selStats.count} files, ${formatBytes(selStats.bytes)})',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else
+            EmptyStateCard(
+              icon: Icons.restore_rounded,
+              title: 'No Backup Image Loaded',
+              subtitle:
+                  "Load a .pdi, .zip, or .pvault archive above to explore snapshots, inspect files, and start recovery.",
+              pal: pal,
+            ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildRestoreTree(
+      List<FileTreeNode> nodes, int depth, AppController ctrl) {
+    final pal = ctrl.palette;
+    final widgets = <Widget>[];
+    for (final node in nodes) {
+      widgets.add(
+        InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: node.isFolder
+              ? () => setState(() => node.isExpanded = !node.isExpanded)
+              : () => ctrl.setRestoreTreeSelection(node, !node.isSelected),
+          child: Padding(
+            padding:
+                EdgeInsets.only(left: depth * 18.0, top: 3, bottom: 3, right: 6),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Checkbox(
+                    value: node.isSelected,
+                    onChanged: (v) =>
+                        ctrl.setRestoreTreeSelection(node, v ?? false),
+                  ),
+                ),
+                if (node.isFolder)
+                  Icon(
+                    node.isExpanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_right_rounded,
+                    size: 18,
+                    color: pal.textSecondary,
+                  )
+                else
+                  const SizedBox(width: 18),
+                const SizedBox(width: 4),
+                Icon(
+                  node.isFolder
+                      ? Icons.folder_rounded
+                      : Icons.insert_drive_file_rounded,
+                  size: 16,
+                  color: node.isFolder ? pal.warning : pal.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    node.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: pal.textPrimary, fontSize: 13),
+                  ),
+                ),
+                if (!node.isFolder)
+                  Text(
+                    formatBytes(node.sizeBytes),
+                    style: TextStyle(color: pal.textMuted, fontSize: 11.5),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (node.isFolder && node.isExpanded) {
+        widgets.addAll(_buildRestoreTree(node.children, depth + 1, ctrl));
+      }
+    }
+    return widgets;
+  }
+}
+
+class _ConflictRadio extends StatelessWidget {
+  final int value;
+  final String label;
+  final AppPalette pal;
+
+  const _ConflictRadio({
+    required this.value,
+    required this.label,
+    required this.pal,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: () => RadioGroup.maybeOf<int>(context)?.onChanged(value),
+      child: Row(
+        children: [
+          Radio<int>(
+            value: value,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          Expanded(
+            child: Text(label,
+                style: TextStyle(color: pal.textPrimary, fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+}

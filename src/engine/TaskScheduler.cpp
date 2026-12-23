@@ -99,40 +99,23 @@ bool TaskScheduler::RunProfile(const std::string& profileId, std::function<void(
     BackupConfig cfg;
     cfg.profileName = prof.name;
     for (const auto& sp : prof.sourcePaths) {
-        cfg.sourcePaths.push_back(std::filesystem::path(sp));
+        cfg.sourcePaths.push_back(Utf8ToPath(sp));
     }
-    cfg.destinationDirectory = std::filesystem::path(prof.destinationDirectory);
+    cfg.destinationDirectory = Utf8ToPath(prof.destinationDirectory);
     cfg.backupType = prof.backupType;
     cfg.compressionLevel = prof.compressionLevel;
     cfg.excludePatterns = prof.excludePatterns;
     cfg.enableEncryption = prof.enableEncryption;
     cfg.encryptionPassword = prof.encryptionPassword;
 
-    // Locate latest parent backup if incremental/differential
+    // Locate matching parent backup (latest Full for Differential; latest snapshot for Incremental)
     if (prof.backupType != BackupType::Full) {
-        std::error_code ec;
-        std::filesystem::path latestArchive;
-        int64_t latestTime = 0;
-
-        if (std::filesystem::exists(cfg.destinationDirectory, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(cfg.destinationDirectory, ec)) {
-                if (entry.is_regular_file(ec)) {
-                    std::string ext = entry.path().extension().string();
-                    if (ext == ".pdi" || ext == ".pvault" || ext == ".zip" || ext == ".pdata" || ext == ".svault") {
-                        auto ftime = entry.last_write_time(ec);
-                        auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                            ftime - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now()
-                        );
-                        int64_t t = std::chrono::duration_cast<std::chrono::seconds>(sctp.time_since_epoch()).count();
-                        if (t > latestTime) {
-                            latestTime = t;
-                            latestArchive = entry.path();
-                        }
-                    }
-                }
-            }
-        }
-        cfg.parentBackupArchivePath = latestArchive;
+        cfg.parentBackupArchivePath = Catalog::FindParentBackupArchive(
+            cfg.destinationDirectory,
+            cfg.profileName,
+            cfg.backupType,
+            cfg.encryptionPassword
+        );
     }
 
     auto wrappedComplete = [this, profileId, onComplete](bool success, const std::string& msg) {

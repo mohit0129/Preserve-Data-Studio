@@ -14,10 +14,7 @@ include_directories(
     src
 )
 
-set(SOURCES
-    src/main.cpp
-    src/ui/AppUI.cpp
-    src/ui/Localization.cpp
+set(ENGINE_SOURCES
     src/engine/CryptoHash.cpp
     src/engine/Compressor.cpp
     src/engine/Catalog.cpp
@@ -27,11 +24,25 @@ set(SOURCES
     src/engine/ActivityLog.cpp
     src/engine/TaskScheduler.cpp
     src/engine/ShellAssociation.cpp
+    src/engine/SystemTools.cpp
     src/engine/RangeCoder.cpp
     src/engine/LzmaEngine.cpp
     src/engine/FastCDC.cpp
     src/engine/DeltaEngine.cpp
     src/engine/FormatFilter.cpp
+)
+
+set(MINIZ_SOURCES
+    third_party/miniz/miniz.c
+    third_party/miniz/miniz_tdef.c
+    third_party/miniz/miniz_tinfl.c
+    third_party/miniz/miniz_zip.c
+)
+
+set(UI_SOURCES
+    src/main.cpp
+    src/ui/AppUI.cpp
+    src/ui/Localization.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
@@ -39,24 +50,91 @@ set(SOURCES
     third_party/imgui/imgui_demo.cpp
     third_party/imgui/backends/imgui_impl_win32.cpp
     third_party/imgui/backends/imgui_impl_dx11.cpp
-    third_party/miniz/miniz.c
-    third_party/miniz/miniz_tdef.c
-    third_party/miniz/miniz_tinfl.c
-    third_party/miniz/miniz_zip.c
 )
 
-add_executable(PreserveDataStudio WIN32 ${SOURCES})
+option(BUILD_IMGUI_APP "Build legacy Dear ImGui executable" ON)
 
-target_link_libraries(PreserveDataStudio
-    d3d11
-    dxgi
-    d3dcompiler
-    bcrypt
-    shell32
-    ole32
-    user32
-    gdi32
-    gdiplus
-    comctl32
-    advapi32
+if(BUILD_IMGUI_APP)
+    add_executable(PreserveDataStudio WIN32
+        ${UI_SOURCES}
+        ${ENGINE_SOURCES}
+        ${MINIZ_SOURCES}
+        resources/app.rc
+    )
+
+    target_link_libraries(PreserveDataStudio
+        d3d11
+        dxgi
+        d3dcompiler
+        bcrypt
+        cabinet
+        shell32
+        ole32
+        user32
+        gdi32
+        gdiplus
+        comctl32
+        advapi32
+        ws2_32
+        iphlpapi
+    )
+endif()
+
+add_library(preserve_engine SHARED
+    src/bridge/EngineBridge.cpp
+    ${ENGINE_SOURCES}
+    ${MINIZ_SOURCES}
 )
+
+target_compile_definitions(preserve_engine PRIVATE PDS_BUILD_DLL)
+if(MSVC)
+    target_compile_options(preserve_engine PRIVATE /EHsc)
+endif()
+
+    target_link_libraries(preserve_engine
+        bcrypt
+        cabinet
+        shell32
+        user32
+        ole32
+        comctl32
+        advapi32
+        ws2_32
+        iphlpapi
+    )
+
+    add_executable(PreserveDataGuard WIN32
+        src/guard/PreserveDataGuard.cpp
+        src/engine/ShellAssociation.cpp
+        resources/app.rc
+    )
+
+    target_link_libraries(PreserveDataGuard
+        shell32
+        user32
+        comctl32
+        advapi32
+    )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_engine
+        tests/test_engine.cpp
+        ${ENGINE_SOURCES}
+        ${MINIZ_SOURCES}
+    )
+
+    target_link_libraries(test_engine
+        bcrypt
+        cabinet
+        shell32
+        user32
+        ole32
+        comctl32
+        advapi32
+        ws2_32
+        iphlpapi
+    )
+
+    add_test(NAME EngineUnitTests COMMAND test_engine)
+endif()

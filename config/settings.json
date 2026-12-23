@@ -1,5 +1,6 @@
 {
   "defaultDestinationDirectory": "C:\\PreserveData_Backups",
+  "defaultArchiveOpenDirectory": "",
   "themeId": 0,
   "languageCode": "en",
   "defaultCompressionLevel": 4,
