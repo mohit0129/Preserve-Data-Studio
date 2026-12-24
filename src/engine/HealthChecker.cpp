@@ -52,7 +52,9 @@ ArchiveHealthReport HealthChecker::VerifyArchive(const std::filesystem::path& ar
                 rec.sizeBytes = mIt->second.fileSize;
                 rec.compressedBytes = mIt->second.compressedSize;
                 rec.manifestSha256 = mIt->second.sha256;
-                rec.computedSha256 = mIt->second.sha256;
+                rec.computedSha256 = ok ? mIt->second.sha256 : "MISMATCH";
+            } else {
+                rec.computedSha256 = ok ? "VERIFIED" : "MISMATCH";
             }
             rec.isCrcValid = ok;
             rec.isShaValid = ok;
@@ -67,7 +69,9 @@ ArchiveHealthReport HealthChecker::VerifyArchive(const std::filesystem::path& ar
         }
 
         report.overallArchiveHealthy = (report.corruptedEntries == 0 && report.totalEntries > 0);
-        if (report.overallArchiveHealthy) {
+        if (report.totalEntries == 0) {
+            report.summaryMessage = "Archive contains no verifiable entries or manifest is unreadable/corrupted.";
+        } else if (report.overallArchiveHealthy) {
             report.summaryMessage = "Preserve Data Image (.pdi) is 100% Healthy. All " + std::to_string(report.totalEntries) + " files verified with intact checksums.";
         } else {
             report.summaryMessage = "Warning: Found " + std::to_string(report.corruptedEntries) + " corrupted files out of " + std::to_string(report.totalEntries) + " files in image.";
@@ -75,10 +79,11 @@ ArchiveHealthReport HealthChecker::VerifyArchive(const std::filesystem::path& ar
         return report;
     }
 
-    // Legacy ZIP fallback
+    // Legacy ZIP fallback (Unicode-safe via _wfopen + mz_zip_reader_init_cfile)
     mz_zip_archive zip{};
-    std::string pathStr = archivePath.string();
-    if (!mz_zip_reader_init_file(&zip, pathStr.c_str(), 0)) {
+    FILE* zipFp = _wfopen(archivePath.c_str(), L"rb");
+    if (!zipFp || !mz_zip_reader_init_cfile(&zip, zipFp, 0, 0)) {
+        if (zipFp) fclose(zipFp);
         report.summaryMessage = "Corrupted archive header. Not a valid ZIP/PreserveData file.";
         return report;
     }
@@ -134,6 +139,7 @@ ArchiveHealthReport HealthChecker::VerifyArchive(const std::filesystem::path& ar
     }
 
     mz_zip_reader_end(&zip);
+    fclose(zipFp);
 
     report.overallArchiveHealthy = (report.corruptedEntries == 0 && report.totalEntries > 0);
     if (report.overallArchiveHealthy) {

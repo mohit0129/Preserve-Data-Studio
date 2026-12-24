@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../l10n/localization.dart';
 import '../models/engine_models.dart';
+import '../services/engine_ffi.dart';
 import '../state/app_controller.dart';
 import 'modals/help_legal_modals.dart';
 
@@ -14,23 +15,76 @@ class SidebarWidget extends StatelessWidget {
     final l10n = Localization.instance;
 
     return Container(
-      width: 220,
+      width: 222,
       decoration: BoxDecoration(
         color: pal.sidebarBg,
         border: Border(right: BorderSide(color: pal.borderSubtle, width: 1)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Full-height sidebar brand header (matches screenshot)
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onPanStart: (_) => WindowService.startDrag(),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 20),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: Image.asset(
+                      'assets/images/Preserve.png',
+                      width: 34,
+                      height: 34,
+                      cacheWidth: 102,
+                      cacheHeight: 102,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PreserveData',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: pal.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        Text(
+                          'Version ${controller.extData.shortVersion}',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: pal.textMuted,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
           Expanded(
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _SectionLabel(text: 'WORKFLOWS', color: pal.textMuted),
+                  _SectionLabel(
+                      text: l10n.tr('NAV_SEC_BACKUP'), color: pal.textMuted),
                   _NavItem(
-                    icon: Icons.dashboard_rounded,
+                    icon: Icons.grid_view_rounded,
                     label: l10n.tr('TAB_DASHBOARD'),
                     tab: AppTab.dashboard,
                     controller: controller,
@@ -47,10 +101,9 @@ class SidebarWidget extends StatelessWidget {
                     tab: AppTab.restoreStudio,
                     controller: controller,
                   ),
-                  const SizedBox(height: 10),
-                  Divider(height: 1, color: pal.borderSubtle),
-                  const SizedBox(height: 14),
-                  _SectionLabel(text: 'MANAGEMENT', color: pal.textMuted),
+                  const SizedBox(height: 16),
+                  _SectionLabel(
+                      text: l10n.tr('NAV_SEC_MANAGE'), color: pal.textMuted),
                   _NavItem(
                     icon: Icons.schedule_rounded,
                     label: l10n.tr('TAB_PROFILES'),
@@ -70,15 +123,14 @@ class SidebarWidget extends StatelessWidget {
                     controller: controller,
                   ),
                   _NavItem(
-                    icon: Icons.handyman_rounded,
+                    icon: Icons.build_rounded,
                     label: l10n.tr('TAB_OTHER_TOOLS'),
                     tab: AppTab.otherTools,
                     controller: controller,
                   ),
-                  const SizedBox(height: 10),
-                  Divider(height: 1, color: pal.borderSubtle),
-                  const SizedBox(height: 14),
-                  _SectionLabel(text: 'SYSTEM', color: pal.textMuted),
+                  const SizedBox(height: 16),
+                  _SectionLabel(
+                      text: l10n.tr('NAV_SEC_SYSTEM'), color: pal.textMuted),
                   _NavItem(
                     icon: Icons.settings_rounded,
                     label: l10n.tr('TAB_SETTINGS'),
@@ -89,71 +141,87 @@ class SidebarWidget extends StatelessWidget {
               ),
             ),
           ),
+
           const SizedBox(height: 10),
           Row(
             children: [
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () => showHelpDialog(context, controller),
-                  icon: Icon(Icons.help_outline_rounded,
-                      size: 15, color: pal.textSecondary),
-                  label: Text('Help',
-                      style: TextStyle(color: pal.textSecondary, fontSize: 12)),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+              TextButton.icon(
+                onPressed: () => showHelpDialog(context, controller),
+                icon: Icon(Icons.help_outline_rounded,
+                    size: 14, color: pal.textSecondary),
+                label: Text(l10n.tr('HELP'),
+                    style: TextStyle(color: pal.textSecondary, fontSize: 12)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
               ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: () => showTermsOfUseDialog(context, controller),
-                  icon: Icon(Icons.gavel_rounded,
-                      size: 15, color: pal.textSecondary),
-                  label: Text('Terms',
-                      style: TextStyle(color: pal.textSecondary, fontSize: 12)),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+              const SizedBox(width: 8),
+              TextButton.icon(
+                onPressed: () => showTermsOfUseDialog(context, controller),
+                icon: Icon(Icons.gavel_rounded,
+                    size: 14, color: pal.textSecondary),
+                label: Text(l10n.tr('TERMS'),
+                    style: TextStyle(color: pal.textSecondary, fontSize: 12)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: pal.cardBg,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(11),
               border: Border.all(color: pal.borderSubtle),
             ),
             child: Row(
               children: [
                 Icon(
                   controller.isProcessElevated
-                      ? Icons.verified_user_rounded
+                      ? Icons.verified_user_outlined
                       : Icons.speed_rounded,
                   size: 16,
-                  color: controller.isProcessElevated
-                      ? pal.success
-                      : pal.accent,
+                  color:
+                      controller.isProcessElevated ? pal.success : pal.accent,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 9),
                 Expanded(
-                  child: Text(
-                    controller.isProcessElevated
-                        ? 'Admin • ${controller.systemInfo.hwCores} Threads'
-                        : '${controller.systemInfo.hwCores} Threads',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: pal.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        controller.isProcessElevated
+                            ? '${l10n.tr('ADMIN_THREADS')} • ${controller.systemInfo.hwCores} ${l10n.tr('THREADS')}'
+                            : '${controller.systemInfo.hwCores} ${l10n.tr('THREADS')}',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: pal.textPrimary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        controller.daemonStatus.running
+                            ? l10n.tr('ENGINE_WARM')
+                            : l10n.tr('ENGINE_READY'),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: controller.daemonStatus.running
+                              ? pal.success
+                              : pal.success.withValues(alpha: 0.85),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -173,14 +241,14 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 8, bottom: 7),
+      padding: const EdgeInsets.only(left: 10, bottom: 7),
       child: Text(
         text,
         style: TextStyle(
           color: color,
-          fontSize: 11,
+          fontSize: 10,
           fontWeight: FontWeight.w700,
-          letterSpacing: 0.9,
+          letterSpacing: 1.0,
         ),
       ),
     );
@@ -206,55 +274,45 @@ class _NavItem extends StatelessWidget {
     final active = controller.activeTab == tab;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 3),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(8),
           onTap: () => controller.switchTab(tab),
           hoverColor: pal.isLight
               ? Colors.black.withValues(alpha: 0.04)
-              : Colors.white.withValues(alpha: 0.05),
+              : Colors.white.withValues(alpha: 0.04),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
-            height: 40,
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
             decoration: BoxDecoration(
               color: active ? pal.navActiveBg : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(8),
               border: active
                   ? Border.all(
-                      color: pal.navBarAccent.withValues(alpha: 0.30),
+                      color: pal.borderDefault.withValues(alpha: 0.9),
                       width: 1,
                     )
                   : null,
             ),
             child: Row(
               children: [
-                if (active)
-                  Container(
-                    width: 3.5,
-                    height: 22,
-                    margin: const EdgeInsets.only(left: 3, right: 9),
-                    decoration: BoxDecoration(
-                      color: pal.navBarAccent,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  )
-                else
-                  const SizedBox(width: 15.5),
                 Icon(
                   icon,
-                  size: 18,
-                  color: active ? pal.navActiveText : pal.textSecondary,
+                  size: 16.5,
+                  color: active ? pal.accent : pal.textMuted,
                 ),
                 const SizedBox(width: 11),
                 Expanded(
                   child: Text(
                     label,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: active ? pal.navActiveText : pal.textSecondary,
-                      fontSize: 13.5,
+                      fontSize: 12.8,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
                   ),

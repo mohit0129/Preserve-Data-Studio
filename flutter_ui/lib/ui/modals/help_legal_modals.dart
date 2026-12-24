@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 
@@ -73,7 +74,7 @@ class _HelpDialogState extends State<_HelpDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Help & User Guide',
+                          Localization.instance.tr('HELP_TITLE'),
                           style: TextStyle(
                             color: pal.textPrimary,
                             fontSize: 16.5,
@@ -89,6 +90,15 @@ class _HelpDialogState extends State<_HelpDialog> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Refresh from GitHub',
+                    onPressed: ctrl.isSyncingAppInfo
+                        ? null
+                        : () => ctrl.syncAppInfoFromGitHub(
+                              showToastOnDone: true,
+                            ),
+                    icon: Icon(Icons.refresh_rounded, color: pal.accent),
+                  ),
+                  IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(Icons.close_rounded, color: pal.textSecondary),
@@ -96,6 +106,50 @@ class _HelpDialogState extends State<_HelpDialog> {
                 ],
               ),
               const SizedBox(height: 14),
+              ListenableBuilder(
+                listenable: ctrl,
+                builder: (_, _) {
+                  if (ctrl.appInfoStatusNote.isEmpty &&
+                      !ctrl.isSyncingAppInfo) {
+                    return const SizedBox.shrink();
+                  }
+                  final col = ctrl.appInfoIsLive
+                      ? pal.success
+                      : (ctrl.appInfoIsRepoPrivate
+                          ? pal.warning
+                          : (ctrl.appInfoIsOffline ? pal.danger : pal.accent));
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: col.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: col.withValues(alpha: 0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            ctrl.appInfoIsLive
+                                ? Icons.cloud_done_rounded
+                                : Icons.info_outline_rounded,
+                            size: 15,
+                            color: col,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              ctrl.appInfoStatusNote,
+                              style: TextStyle(color: col, fontSize: 11.8),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -118,7 +172,18 @@ class _HelpDialogState extends State<_HelpDialog> {
               const SizedBox(height: 12),
               Expanded(
                 child: SingleChildScrollView(
-                  child: _buildTabContent(pal, ctrl),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (ctrl.remoteHelpMarkdown.isNotEmpty)
+                        _helpBlock(
+                          pal,
+                          'Synced Live from GitHub (HELP.md)',
+                          ctrl.remoteHelpMarkdown,
+                        ),
+                      _buildTabContent(pal, ctrl),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -361,7 +426,7 @@ class _TermsOfUseDialog extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Terms of Use & Software License',
+                          Localization.instance.tr('TERMS_TITLE'),
                           style: TextStyle(
                             color: pal.textPrimary,
                             fontSize: 16.5,
@@ -377,6 +442,15 @@ class _TermsOfUseDialog extends StatelessWidget {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Refresh from GitHub',
+                    onPressed: controller.isSyncingAppInfo
+                        ? null
+                        : () => controller.syncAppInfoFromGitHub(
+                              showToastOnDone: true,
+                            ),
+                    icon: Icon(Icons.refresh_rounded, color: pal.accent),
+                  ),
+                  IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: Icon(Icons.close_rounded, color: pal.textSecondary),
@@ -384,6 +458,52 @@ class _TermsOfUseDialog extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
+              ListenableBuilder(
+                listenable: controller,
+                builder: (_, _) {
+                  if (controller.appInfoStatusNote.isEmpty &&
+                      !controller.isSyncingAppInfo) {
+                    return const SizedBox.shrink();
+                  }
+                  final col = controller.appInfoIsLive
+                      ? pal.success
+                      : (controller.appInfoIsRepoPrivate
+                          ? pal.warning
+                          : (controller.appInfoIsOffline
+                              ? pal.danger
+                              : pal.accent));
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: col.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: col.withValues(alpha: 0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            controller.appInfoIsLive
+                                ? Icons.cloud_done_rounded
+                                : Icons.info_outline_rounded,
+                            size: 15,
+                            color: col,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              controller.appInfoStatusNote,
+                              style: TextStyle(color: col, fontSize: 11.8),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
               Divider(height: 1, color: pal.borderSubtle),
               const SizedBox(height: 12),
               Expanded(
@@ -391,6 +511,27 @@ class _TermsOfUseDialog extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (controller.remoteTermsMarkdown.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: pal.accentSoft,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                  color: pal.accent.withValues(alpha: 0.35)),
+                            ),
+                            child: Text(
+                              controller.remoteTermsMarkdown,
+                              style: TextStyle(
+                                color: pal.textPrimary,
+                                fontSize: 12.2,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ),
                       for (final (title, body) in clauses)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),

@@ -336,6 +336,11 @@ class GitHubUpdater {
       await sink.close();
       sink = null;
 
+      if (received == 0) {
+        if (tmpFile.existsSync()) tmpFile.deleteSync();
+        throw StateError('Downloaded an empty update package from GitHub.');
+      }
+
       if (outFile.existsSync()) outFile.deleteSync();
       tmpFile.renameSync(outFile.path);
 
@@ -382,6 +387,19 @@ for (\$i = 0; \$i -lt 120; \$i++) {
     if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 250
 }
+# Gracefully stop background core engine daemon so DLL/EXE files can be replaced cleanly.
+try {
+    \$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'PreserveDataStudioEngine', [System.IO.Pipes.PipeDirection]::InOut)
+    \$pipe.Connect(600)
+    \$sw = New-Object System.IO.StreamWriter(\$pipe); \$sw.AutoFlush = \$true
+    \$sw.WriteLine('{"cmd":"shutdown"}')
+    \$pipe.Dispose()
+} catch {}
+for (\$i = 0; \$i -lt 20; \$i++) {
+    if (-not (Get-Process -Name 'PreserveDataEngine' -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 150
+}
+Get-Process -Name 'PreserveDataEngine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 \$zipPath = '${psEscape(pending.filePath)}'
 \$appDir = '${psEscape(appDir)}'
 \$exePath = '${psEscape(exePath)}'

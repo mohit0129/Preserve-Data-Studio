@@ -13,7 +13,9 @@ struct NotInstalledPromptInfo {
     std::wstring mainInstruction;
     std::wstring bodyText;
     std::wstring downloadButtonLabel;
+    std::wstring laterButtonLabel;
     std::wstring downloadUrl;
+    std::wstring githubUrl;
     std::wstring websiteUrl;
     std::wstring supportEmail;
     std::wstring footerHyperlinkHtml;

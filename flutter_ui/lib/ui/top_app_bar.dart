@@ -66,7 +66,7 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                                   size: 16, color: p.accent),
                               const SizedBox(width: 8),
                               Text(
-                                'Preferences & Settings',
+                                l10n.tr('TOP_PREFS'),
                                 style: TextStyle(
                                   color: p.accent,
                                   fontSize: 13.5,
@@ -78,28 +78,28 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                           const SizedBox(height: 10),
                           Divider(height: 1, color: p.borderSubtle),
                           const SizedBox(height: 10),
-                          Text('Theme Appearance:',
+                          Text(l10n.tr('TOP_THEME'),
                               style: TextStyle(
                                   color: p.textSecondary, fontSize: 12)),
                           const SizedBox(height: 8),
                           Row(
                             children: [
                               _ThemeChip(
-                                label: 'Dark',
+                                label: l10n.tr('TOP_DARK'),
                                 active: ctrl.settings.themeId == 0,
                                 pal: p,
                                 onTap: () => ctrl.setTheme(0),
                               ),
                               const SizedBox(width: 6),
                               _ThemeChip(
-                                label: 'Light',
+                                label: l10n.tr('TOP_LIGHT'),
                                 active: ctrl.settings.themeId == 1,
                                 pal: p,
                                 onTap: () => ctrl.setTheme(1),
                               ),
                               const SizedBox(width: 6),
                               _ThemeChip(
-                                label: 'Cyber',
+                                label: l10n.tr('TOP_CYBER'),
                                 active: ctrl.settings.themeId == 2,
                                 pal: p,
                                 onTap: () => ctrl.setTheme(2),
@@ -109,7 +109,7 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                           const SizedBox(height: 12),
                           Divider(height: 1, color: p.borderSubtle),
                           const SizedBox(height: 10),
-                          Text('Software Updates:',
+                          Text(l10n.tr('TOP_UPDATES'),
                               style: TextStyle(
                                   color: p.textSecondary, fontSize: 12)),
                           const SizedBox(height: 8),
@@ -123,14 +123,14 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                               },
                               icon: const Icon(Icons.sync_rounded, size: 16),
                               label: Text(ctrl.isCheckingUpdate
-                                  ? 'Checking for Updates...'
-                                  : 'Check for Updates'),
+                                  ? l10n.tr('TOP_CHECKING_UPDATES')
+                                  : l10n.tr('TOP_CHECK_UPDATES')),
                             ),
                           ),
                           const SizedBox(height: 12),
                           Divider(height: 1, color: p.borderSubtle),
                           const SizedBox(height: 10),
-                          Text('Language / Idioma:',
+                          Text(l10n.tr('TOP_LANGUAGE'),
                               style: TextStyle(
                                   color: p.textSecondary, fontSize: 12)),
                           const SizedBox(height: 8),
@@ -176,7 +176,7 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                                       size: 16, color: p.textPrimary),
                                   const SizedBox(width: 8),
                                   Text(
-                                    'Open Full Settings Studio',
+                                    l10n.tr('TOP_OPEN_SETTINGS'),
                                     style: TextStyle(
                                       color: p.textPrimary,
                                       fontSize: 13,
@@ -213,58 +213,47 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
     final isBusy = ctrl.isEngineBusy;
 
     return Container(
-      height: 46,
+      height: 36,
       decoration: BoxDecoration(
-        color: pal.topBarBg,
-        border: Border(bottom: BorderSide(color: pal.borderSubtle, width: 1)),
+        color: pal.contentBg,
       ),
       child: Row(
         children: [
-          // Draggable region on left + brand + status
+          // Seamless frameless drag region + whisper-quiet ExtData title
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onPanStart: (_) => WindowService.startDrag(),
               onDoubleTap: () async {
-                ctrl.isMaximized = await WindowService.toggleMaximize();
+                final maximized = await WindowService.toggleMaximize();
+                if (!mounted) return;
+                ctrl.isMaximized = maximized;
                 setState(() {});
               },
               child: Padding(
-                padding: const EdgeInsets.only(left: 14),
+                padding: const EdgeInsets.only(left: 24),
                 child: Row(
                   children: [
-                    Image.asset(
-                      'assets/images/Preserve.png',
-                      width: 24,
-                      height: 24,
-                      cacheWidth: 72,
-                      cacheHeight: 72,
-                      filterQuality: FilterQuality.medium,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      ctrl.extData.appDisplayTitle,
-                      style: TextStyle(
-                        color: pal.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: Text(
+                        ctrl.extData.appDisplayTitle,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: pal.textMuted.withValues(alpha: 0.72),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 14),
-                    if (isBusy)
+                    if (isBusy) ...[
+                      const SizedBox(width: 10),
                       StatusDotBadge(
-                        text: 'RUNNING',
+                        text: Localization.instance.tr('STATUS_RUNNING'),
                         bgColor: pal.warningSoft,
                         dotColor: pal.warning,
                         textColor: pal.warning,
-                      )
-                    else
-                      StatusDotBadge(
-                        text: 'READY',
-                        bgColor: pal.successSoft,
-                        dotColor: pal.success,
-                        textColor: pal.success,
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -310,7 +299,7 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
           // Window caption controls
           _BarIconBtn(
             icon: Icons.remove_rounded,
-            tooltip: 'Minimize',
+            tooltip: Localization.instance.tr('TOP_MINIMIZE'),
             pal: pal,
             width: 44,
             onTap: () => WindowService.minimize(),
@@ -320,7 +309,9 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                 ? Icons.filter_none_rounded
                 : Icons.crop_square_rounded,
             iconSize: ctrl.isMaximized ? 14 : 16,
-            tooltip: ctrl.isMaximized ? 'Restore Down' : 'Maximize',
+            tooltip: ctrl.isMaximized
+                ? Localization.instance.tr('TOP_RESTORE_DOWN')
+                : Localization.instance.tr('TOP_MAXIMIZE'),
             pal: pal,
             width: 44,
             onTap: () async {
@@ -332,13 +323,13 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
             onEnter: (_) => setState(() => _closeHover = true),
             onExit: (_) => setState(() => _closeHover = false),
             child: Tooltip(
-              message: 'Close',
+              message: Localization.instance.tr('TOP_CLOSE'),
               child: InkWell(
                 onTap: () => WindowService.close(),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 120),
-                  width: 48,
-                  height: 46,
+                  width: 46,
+                  height: 36,
                   color: _closeHover
                       ? const Color(0xFFDC262E)
                       : Colors.transparent,
@@ -387,7 +378,7 @@ class _BarIconBtn extends StatelessWidget {
           : Colors.white.withValues(alpha: 0.08),
       child: SizedBox(
         width: width,
-        height: 46,
+        height: 36,
         child: Icon(icon, size: iconSize, color: pal.textSecondary),
       ),
     );

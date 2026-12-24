@@ -1,4 +1,6 @@
 #include "ActivityLog.hpp"
+#include "AtomicFile.hpp"
+#include "Catalog.hpp"
 #include "../../third_party/json/json.hpp"
 #include <fstream>
 #include <filesystem>
@@ -90,15 +92,14 @@ void ActivityLog::Save() {
             item["details"] = ev.details;
             j.push_back(item);
         }
-        std::ofstream out(s_storagePath);
-        out << j.dump(2);
+        WriteFileAtomic(Utf8ToPath(s_storagePath), j.dump(2));
     } catch (...) {}
 }
 
 void ActivityLog::Load() {
-    if (s_storagePath.empty() || !std::filesystem::exists(s_storagePath)) return;
+    if (s_storagePath.empty() || !std::filesystem::exists(Utf8ToPath(s_storagePath))) return;
     try {
-        std::ifstream in(s_storagePath);
+        std::ifstream in(Utf8ToPath(s_storagePath));
         if (!in.is_open()) return;
         json j = json::parse(in);
         s_events.clear();
@@ -126,16 +127,16 @@ void ActivityLog::SaveStats() {
         j["totalProtectedBytes"] = s_stats.totalProtectedBytes;
         j["totalBackups"] = s_stats.totalBackups;
         j["lastBackupIso"] = s_stats.lastBackupIso;
-        std::ofstream out(s_statsPath);
-        out << j.dump(2);
+        WriteFileAtomic(Utf8ToPath(s_statsPath), j.dump(2));
     } catch (...) {}
 }
 
 void ActivityLog::LoadStats() {
     if (s_statsPath.empty()) return;
-    if (std::filesystem::exists(s_statsPath)) {
+    const auto statsFsPath = Utf8ToPath(s_statsPath);
+    if (std::filesystem::exists(statsFsPath)) {
         try {
-            std::ifstream in(s_statsPath);
+            std::ifstream in(statsFsPath);
             if (!in.is_open()) return;
             json j = json::parse(in);
             s_stats.totalProtectedBytes = j.value("totalProtectedBytes", 0ULL);

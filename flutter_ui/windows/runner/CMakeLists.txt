@@ -38,7 +38,7 @@ target_link_options(${BINARY_NAME} PRIVATE "/MANIFESTUAC:level='requireAdministr
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
-add_dependencies(${BINARY_NAME} flutter_assemble preserve_engine PreserveDataGuard)
+add_dependencies(${BINARY_NAME} flutter_assemble preserve_engine PreserveDataGuard PreserveDataEngine)
 add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "$<TARGET_FILE:preserve_engine>"
@@ -47,7 +47,7 @@ add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
     "$<TARGET_FILE:PreserveDataGuard>"
     "$<TARGET_FILE_DIR:${BINARY_NAME}>/PreserveDataGuard.exe"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_SOURCE_DIR}/../../app_info/ExtData.json"
-    "$<TARGET_FILE_DIR:${BINARY_NAME}>/ExtData.json"
-  COMMENT "Copying preserve_engine.dll, PreserveDataGuard.exe, and ExtData.json next to ${BINARY_NAME}"
+    "$<TARGET_FILE:PreserveDataEngine>"
+    "$<TARGET_FILE_DIR:${BINARY_NAME}>/PreserveDataEngine.exe"
+  COMMENT "Copying preserve_engine.dll, PreserveDataGuard.exe, and PreserveDataEngine.exe next to ${BINARY_NAME}"
 )

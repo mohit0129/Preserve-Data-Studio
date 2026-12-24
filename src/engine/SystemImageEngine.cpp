@@ -1323,7 +1323,14 @@ bool SystemImageEngine::StartDiskPartitionBackup(
             SetProgressErr(&m_progress, err);
             SetProgressMsg(&m_progress, err);
         } else {
-            SetProgressMsg(&m_progress, "Disk/Partition image completed successfully.");
+            std::string doneMsg = "Disk/Partition image completed successfully (" + std::to_string(sources.size()) + " partition(s)).";
+            SetProgressMsg(&m_progress, doneMsg);
+            ActivityLog::AddEvent({Catalog::GetCurrentTimestampIso(),
+                                   partitionNumbers.empty() ? "Disk Backup" : "Partition Backup",
+                                   meta.profileName,
+                                   ExtData::WideToUtf8(outputPath.wstring()),
+                                   static_cast<uint64_t>(sources.size()),
+                                   m_progress.bytesRead.load(), m_progress.bytesWritten.load(), 0, true, doneMsg});
         }
         m_progress.isSuccess = ok;
         m_progress.isFinished = true;
@@ -1398,7 +1405,11 @@ bool SystemImageEngine::StartRestoreImage(
                 SetProgressErr(&m_progress, err);
                 SetProgressMsg(&m_progress, err);
             } else {
-                SetProgressMsg(&m_progress, "Partition restored cleanly to " + drv + ".");
+                std::string doneMsg = "Partition restored cleanly to " + drv + ".";
+                SetProgressMsg(&m_progress, doneMsg);
+                ActivityLog::AddEvent({Catalog::GetCurrentTimestampIso(), "Partition Restore", m.profileName,
+                                       ExtData::WideToUtf8(imagePath.wstring()), 1,
+                                       m_progress.bytesRead.load(), m_progress.bytesWritten.load(), 0, true, doneMsg});
             }
             m_progress.isSuccess = ok;
             m_progress.isFinished = true;
@@ -1457,7 +1468,12 @@ bool SystemImageEngine::StartRestoreImage(
             SystemTools::RunCommandScript(L"Update-Disk -Number " + std::to_wstring(targetDiskNumber) + L" | Out-Null", true, 20000);
         }
 
-        SetProgressMsg(&m_progress, "System image restored to Disk " + std::to_string(targetDiskNumber) + " successfully.");
+        std::string doneMsg = "System image restored to Disk " + std::to_string(targetDiskNumber) + " successfully.";
+        SetProgressMsg(&m_progress, doneMsg);
+        ActivityLog::AddEvent({Catalog::GetCurrentTimestampIso(), "System Restore", m.profileName,
+                               ExtData::WideToUtf8(imagePath.wstring()),
+                               static_cast<uint64_t>(m.partitions.size()),
+                               m_progress.bytesRead.load(), m_progress.bytesWritten.load(), 0, true, doneMsg});
         m_progress.percent = 1.0;
         m_progress.isSuccess = true;
         m_progress.isFinished = true;

@@ -151,6 +151,7 @@ class BackupManifestData {
   final int totalOriginalBytes;
   final int totalCompressedBytes;
   final int fileCount;
+  final List<String> sourceRoots;
   final FileTreeNode rootNode;
 
   BackupManifestData({
@@ -161,6 +162,7 @@ class BackupManifestData {
     required this.totalOriginalBytes,
     required this.totalCompressedBytes,
     required this.fileCount,
+    this.sourceRoots = const [],
     required this.rootNode,
   });
 
@@ -212,6 +214,10 @@ class BackupManifestData {
       totalOriginalBytes: (j['totalOriginalBytes'] as num?)?.toInt() ?? 0,
       totalCompressedBytes: (j['totalCompressedBytes'] as num?)?.toInt() ?? 0,
       fileCount: files.length,
+      sourceRoots: (j['sourceRoots'] as List<dynamic>? ?? [])
+          .map((e) => e.toString())
+          .where((s) => s.trim().isNotEmpty)
+          .toList(),
       rootNode: root,
     );
   }
@@ -228,6 +234,7 @@ class AppSettingsData {
   bool enableSoundNotifications;
   bool autoRegisterShellAssociation;
   bool autoCheckUpdatesOnStartup;
+  bool runEngineInBackground;
   int updateChannel;
   String lastUpdateCheckIso;
 
@@ -236,12 +243,13 @@ class AppSettingsData {
     this.defaultArchiveOpenDirectory = '',
     this.themeId = 0,
     this.languageCode = 'en',
-    this.defaultCompressionLevel = 4,
+    this.defaultCompressionLevel = 2,
     this.threadPoolCores = 0,
     this.verifyChecksumsAfterRestore = true,
     this.enableSoundNotifications = true,
     this.autoRegisterShellAssociation = true,
     this.autoCheckUpdatesOnStartup = true,
+    this.runEngineInBackground = true,
     this.updateChannel = 0,
     this.lastUpdateCheckIso = '',
   });
@@ -255,7 +263,7 @@ class AppSettingsData {
         themeId: (j['themeId'] as num?)?.toInt() ?? 0,
         languageCode: j['languageCode'] as String? ?? 'en',
         defaultCompressionLevel:
-            (j['defaultCompressionLevel'] as num?)?.toInt() ?? 4,
+            (j['defaultCompressionLevel'] as num?)?.toInt() ?? 2,
         threadPoolCores: (j['threadPoolCores'] as num?)?.toInt() ?? 0,
         verifyChecksumsAfterRestore:
             j['verifyChecksumsAfterRestore'] as bool? ?? true,
@@ -265,6 +273,7 @@ class AppSettingsData {
             j['autoRegisterShellAssociation'] as bool? ?? true,
         autoCheckUpdatesOnStartup:
             j['autoCheckUpdatesOnStartup'] as bool? ?? true,
+        runEngineInBackground: j['runEngineInBackground'] as bool? ?? true,
         updateChannel: (j['updateChannel'] as num?)?.toInt() ?? 0,
         lastUpdateCheckIso: j['lastUpdateCheckIso'] as String? ?? '',
       );
@@ -280,9 +289,53 @@ class AppSettingsData {
         'enableSoundNotifications': enableSoundNotifications,
         'autoRegisterShellAssociation': autoRegisterShellAssociation,
         'autoCheckUpdatesOnStartup': autoCheckUpdatesOnStartup,
+        'runEngineInBackground': runEngineInBackground,
         'updateChannel': updateChannel,
         'lastUpdateCheckIso': lastUpdateCheckIso,
       };
+}
+
+class EngineDaemonStatus {
+  final bool running;
+  final int pid;
+  final int uptimeMs;
+  final int workingSetBytes;
+  final int hwCores;
+  final bool isElevated;
+  final bool uiAttached;
+  final bool schedulerActive;
+  final bool autostartEnabled;
+  final bool cacheReady;
+
+  const EngineDaemonStatus({
+    this.running = false,
+    this.pid = 0,
+    this.uptimeMs = 0,
+    this.workingSetBytes = 0,
+    this.hwCores = 0,
+    this.isElevated = false,
+    this.uiAttached = false,
+    this.schedulerActive = false,
+    this.autostartEnabled = false,
+    this.cacheReady = false,
+  });
+
+  factory EngineDaemonStatus.fromJson(
+    Map<String, dynamic> j, {
+    bool autostartEnabled = false,
+  }) =>
+      EngineDaemonStatus(
+        running: (j['running'] as bool? ?? false) || (j['ok'] as bool? ?? false),
+        pid: (j['pid'] as num?)?.toInt() ?? 0,
+        uptimeMs: (j['uptimeMs'] as num?)?.toInt() ?? 0,
+        workingSetBytes: (j['workingSetBytes'] as num?)?.toInt() ?? 0,
+        hwCores: (j['hwCores'] as num?)?.toInt() ?? 0,
+        isElevated: j['isElevated'] as bool? ?? false,
+        uiAttached: j['uiAttached'] as bool? ?? false,
+        schedulerActive: j['schedulerActive'] as bool? ?? false,
+        autostartEnabled: autostartEnabled,
+        cacheReady: j['engineReady'] as bool? ?? false,
+      );
 }
 
 class UpdateInfoData {
@@ -516,6 +569,7 @@ class BackupProfileData {
   int backupType;
   String backupTypeLabel;
   int compressionLevel;
+  List<String> excludePatterns;
   bool enableEncryption;
   String encryptionPassword;
   bool scheduleEnabled;
@@ -531,13 +585,15 @@ class BackupProfileData {
     this.backupType = 0,
     this.backupTypeLabel = 'Full',
     this.compressionLevel = 4,
+    List<String>? excludePatterns,
     this.enableEncryption = false,
     this.encryptionPassword = '',
     this.scheduleEnabled = false,
     this.scheduleIntervalMinutes = 60,
     this.lastRunEpoch = 0,
     this.lastRunStatus = 'Never executed',
-  }) : sourcePaths = sourcePaths ?? [];
+  })  : sourcePaths = sourcePaths ?? [],
+        excludePatterns = excludePatterns ?? [];
 
   factory BackupProfileData.fromJson(Map<String, dynamic> j) =>
       BackupProfileData(
@@ -550,6 +606,9 @@ class BackupProfileData {
         backupType: (j['backupType'] as num?)?.toInt() ?? 0,
         backupTypeLabel: j['backupTypeLabel'] as String? ?? 'Full',
         compressionLevel: (j['compressionLevel'] as num?)?.toInt() ?? 4,
+        excludePatterns: (j['excludePatterns'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
         enableEncryption: j['enableEncryption'] as bool? ?? false,
         encryptionPassword: j['encryptionPassword'] as String? ?? '',
         scheduleEnabled: j['scheduleEnabled'] as bool? ?? false,
@@ -566,6 +625,7 @@ class BackupProfileData {
         'destinationDirectory': destinationDirectory,
         'backupType': backupType,
         'compressionLevel': compressionLevel,
+        'excludePatterns': excludePatterns,
         'enableEncryption': enableEncryption,
         'encryptionPassword': encryptionPassword,
         'scheduleEnabled': scheduleEnabled,
@@ -790,15 +850,18 @@ class ExtDataConfig {
   const ExtDataConfig({
     this.appName = 'Preserve Data Studio',
     this.appDisplayTitle = 'Preserve Data Studio Free V1.0.0',
-    this.appVersion = 'v4.5.0 Enterprise',
-    this.shortVersion = 'v4.5.0',
-    this.buildDate = '2026-08-28',
+    this.appVersion = 'v1.0.0',
+    this.shortVersion = 'v1.0.0',
+    this.buildDate = '2026-12-23',
     this.publisher = 'Preserve Data Software',
     this.websiteUrl = 'https://preservedata.studio',
-    this.downloadUrl = 'https://preservedata.studio/download',
-    this.releaseNotesUrl = 'https://preservedata.studio/releases',
-    this.documentationUrl = 'https://preservedata.studio/docs',
-    this.githubUrl = 'https://github.com/preservedata/preserve-data-studio',
+    this.downloadUrl =
+        'https://github.com/mohit0129/Preserve-Data-Studio/releases/latest',
+    this.releaseNotesUrl =
+        'https://github.com/mohit0129/Preserve-Data-Studio/releases',
+    this.documentationUrl =
+        'https://github.com/mohit0129/Preserve-Data-Studio#readme',
+    this.githubUrl = 'https://github.com/mohit0129/Preserve-Data-Studio',
     this.supportEmail = 'support@preservedata.studio',
     this.supportPhone = '',
     this.communityUrl = '',
@@ -808,7 +871,7 @@ class ExtDataConfig {
     this.downloadButtonLabel = 'Download & Install Software',
     this.notInstalledFooterLinkLabel = 'Install Software / Download Link',
     this.copyright = 'Copyright (c) 2026 Preserve Data Studio',
-    this.loadedFromPath = '',
+    this.loadedFromPath = 'built-in defaults',
   });
 
   factory ExtDataConfig.fromJson(Map<String, dynamic> j) {
@@ -821,18 +884,19 @@ class ExtDataConfig {
       appName: pick('appName', 'Preserve Data Studio'),
       appDisplayTitle:
           pick('appDisplayTitle', 'Preserve Data Studio Free V1.0.0'),
-      appVersion: pick('appVersion', 'v4.5.0 Enterprise'),
-      shortVersion: pick('shortVersion', 'v4.5.0'),
-      buildDate: pick('buildDate', '2026-08-28'),
+      appVersion: pick('appVersion', 'v1.0.0'),
+      shortVersion: pick('shortVersion', 'v1.0.0'),
+      buildDate: pick('buildDate', '2026-12-23'),
       publisher: pick('publisher', 'Preserve Data Software'),
       websiteUrl: pick('websiteUrl', 'https://preservedata.studio'),
-      downloadUrl: pick('downloadUrl', 'https://preservedata.studio/download'),
-      releaseNotesUrl:
-          pick('releaseNotesUrl', 'https://preservedata.studio/releases'),
-      documentationUrl:
-          pick('documentationUrl', 'https://preservedata.studio/docs'),
+      downloadUrl: pick('downloadUrl',
+          'https://github.com/mohit0129/Preserve-Data-Studio/releases/latest'),
+      releaseNotesUrl: pick('releaseNotesUrl',
+          'https://github.com/mohit0129/Preserve-Data-Studio/releases'),
+      documentationUrl: pick('documentationUrl',
+          'https://github.com/mohit0129/Preserve-Data-Studio#readme'),
       githubUrl: pick(
-          'githubUrl', 'https://github.com/preservedata/preserve-data-studio'),
+          'githubUrl', 'https://github.com/mohit0129/Preserve-Data-Studio'),
       supportEmail: pick('supportEmail', 'support@preservedata.studio'),
       supportPhone: (j['supportPhone'] as String? ?? '').trim(),
       communityUrl: (j['communityUrl'] as String? ?? '').trim(),

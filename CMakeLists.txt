@@ -68,6 +68,7 @@ if(BUILD_IMGUI_APP)
         dxgi
         d3dcompiler
         bcrypt
+        crypt32
         cabinet
         shell32
         ole32
@@ -94,6 +95,7 @@ endif()
 
     target_link_libraries(preserve_engine
         bcrypt
+        crypt32
         cabinet
         shell32
         user32
@@ -115,6 +117,32 @@ endif()
         user32
         comctl32
         advapi32
+        winhttp
+    )
+
+    add_executable(PreserveDataEngine WIN32
+        src/service/EngineDaemonMain.cpp
+        ${ENGINE_SOURCES}
+        ${MINIZ_SOURCES}
+    )
+
+    if(MSVC)
+        target_compile_options(PreserveDataEngine PRIVATE /EHsc /O2 /MP)
+    endif()
+
+    target_link_libraries(PreserveDataEngine
+        bcrypt
+        crypt32
+        cabinet
+        shell32
+        user32
+        ole32
+        comctl32
+        advapi32
+        ws2_32
+        iphlpapi
+        psapi
+        winhttp
     )
 
 include(CTest)
@@ -127,6 +155,7 @@ if(BUILD_TESTING)
 
     target_link_libraries(test_engine
         bcrypt
+        crypt32
         cabinet
         shell32
         user32

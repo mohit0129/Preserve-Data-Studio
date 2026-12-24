@@ -88,37 +88,37 @@ class AppPalette {
   static const AppPalette dark = AppPalette(
     themeId: 0,
     isLight: false,
-    windowBg: Color(0xFF090D14),
-    topBarBg: Color(0xFF0C111B),
-    sidebarBg: Color(0xFF0B0F18),
-    contentBg: Color(0xFF0E131E),
-    cardBg: Color(0xFF131A28),
-    cardElevated: Color(0xFF1A2335),
-    cardHighlight: Color(0xFF101E2E),
-    inputBg: Color(0xFF162032),
-    popupBg: Color(0xFF141C2B),
-    borderSubtle: Color(0xFF212D40),
-    borderDefault: Color(0xFF2D3C55),
-    textPrimary: Color(0xFFF1F5FA),
-    textSecondary: Color(0xFF98A8C0),
-    textMuted: Color(0xFF6B7B93),
-    accent: Color(0xFF4ABAFC),
-    accentBtn: Color(0xFF2572EA),
-    accentBtnHover: Color(0xFF3388FA),
-    accentSoft: Color(0x2E2572EA),
+    windowBg: Color(0xFF060910),
+    topBarBg: Color(0xFF090F19),
+    sidebarBg: Color(0xFF070C14),
+    contentBg: Color(0xFF090F19),
+    cardBg: Color(0xFF0D1422),
+    cardElevated: Color(0xFF131C2D),
+    cardHighlight: Color(0xFF0E1929),
+    inputBg: Color(0xFF0A101B),
+    popupBg: Color(0xFF0F1726),
+    borderSubtle: Color(0xFF192436),
+    borderDefault: Color(0xFF23314A),
+    textPrimary: Color(0xFFF3F7FC),
+    textSecondary: Color(0xFF8FA1BA),
+    textMuted: Color(0xFF607089),
+    accent: Color(0xFF2AB6FF),
+    accentBtn: Color(0xFF24B0FF),
+    accentBtnHover: Color(0xFF45C0FF),
+    accentSoft: Color(0x2424B0FF),
     brandTeal: Color(0xFF14B8A6),
-    brandTealSoft: Color(0x2A14B8A6),
-    success: Color(0xFF34DD91),
+    brandTealSoft: Color(0x2414B8A6),
+    success: Color(0xFF34D399),
     successBtn: Color(0xFF0F7D4A),
-    successSoft: Color(0x99105230),
-    warning: Color(0xFFF5AC28),
-    warningSoft: Color(0x99663D0B),
+    successSoft: Color(0x2E10B981),
+    warning: Color(0xFFF5A524),
+    warningSoft: Color(0x2EF5A524),
     danger: Color(0xFFF87171),
     dangerBtn: Color(0xFFB02A32),
-    dangerSoft: Color(0xB36B1B20),
-    navActiveBg: Color(0xFF1E3558),
-    navActiveText: Color(0xFF7DD2FE),
-    navBarAccent: Color(0xFF4ABAFC),
+    dangerSoft: Color(0x2EF87171),
+    navActiveBg: Color(0xFF111D30),
+    navActiveText: Color(0xFFFFFFFF),
+    navBarAccent: Color(0xFF2AB6FF),
   );
 
   static const AppPalette light = AppPalette(
@@ -562,3 +562,64 @@ ButtonStyle secondaryBtnStyle(AppPalette pal) => OutlinedButton.styleFrom(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
     );
+
+Future<bool> showConfirmYesNoDialog(
+  BuildContext context, {
+  required AppPalette pal,
+  required String title,
+  required String message,
+  String yesLabel = 'Yes',
+  String noLabel = 'No',
+  bool destructive = true,
+}) async {
+  final res = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: pal.popupBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: pal.borderDefault),
+      ),
+      title: Row(
+        children: [
+          Icon(
+            destructive
+                ? Icons.warning_amber_rounded
+                : Icons.help_outline_rounded,
+            size: 21,
+            color: destructive ? pal.danger : pal.accent,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                color: pal.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Text(
+        message,
+        style: TextStyle(color: pal.textSecondary, fontSize: 13, height: 1.45),
+      ),
+      actions: [
+        OutlinedButton(
+          style: secondaryBtnStyle(pal),
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: Text(noLabel),
+        ),
+        ElevatedButton(
+          style: destructive ? dangerBtnStyle(pal) : primaryBtnStyle(pal),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(yesLabel),
+        ),
+      ],
+    ),
+  );
+  return res == true;
+}

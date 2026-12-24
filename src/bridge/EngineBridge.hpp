@@ -122,6 +122,13 @@ PDS_API const char* pds_sysimg_progress_json(void);
 PDS_API void pds_sysimg_cancel(void);
 PDS_API void pds_sysimg_reset(void);
 
+// Lightweight Background Core C++ Engine Daemon (PreserveDataEngine.exe)
+PDS_API const char* pds_daemon_request_json(const char* requestJsonUtf8, int32_t timeoutMs);
+PDS_API int32_t pds_daemon_start(const char* exeDirUtf8);
+PDS_API int32_t pds_daemon_stop(void);
+PDS_API int32_t pds_daemon_get_autostart(void);
+PDS_API int32_t pds_daemon_set_autostart(int32_t enabled, const char* exeDirUtf8);
+
 #ifdef __cplusplus
 }
 #endif

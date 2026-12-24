@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
@@ -17,6 +18,7 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
   late final TextEditingController _passCtrl;
   int _selectedTargetDisk = -1;
   int _selectedSourcePartition = -1; // -1 = full disk bare-metal restore
+  String _selectedTargetPartitionDrive = '';
   bool _repairBootWithBcdboot = true;
 
   @override
@@ -55,6 +57,7 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final pal = ctrl.palette;
+    final l10n = Localization.instance;
     final manifest = ctrl.loadedRestoreManifest;
     final sysManifest = ctrl.loadedSystemImageManifest;
     final selStats = ctrl.countSelectedRestoreFiles();
@@ -65,9 +68,8 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PageHeader(
-            title: 'Restore Studio & Time Travel Explorer',
-            subtitle:
-                'Load any backup archive, inspect its file tree, and perform granular selective or full restoration.',
+            title: l10n.tr('REST_TITLE'),
+            subtitle: l10n.tr('REST_SUBTITLE'),
             accentColor: pal.success,
             pal: pal,
           ),
@@ -93,24 +95,26 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                 Expanded(
                   child: TextField(
                     controller: _archiveCtrl,
-                    onChanged: (v) => ctrl.restoreArchivePath = v,
+                    onChanged: (v) => ctrl.setRestoreArchivePath(v),
                     decoration: const InputDecoration(
                         hintText: 'Select a .pdi, .zip, or .pvault archive...'),
                   ),
                 ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 200,
-                  child: TextField(
-                    key: const Key('restore_password_field'),
-                    controller: _passCtrl,
-                    obscureText: true,
-                    onChanged: (v) => ctrl.restorePassword = v,
-                    onSubmitted: (_) => ctrl.loadRestoreManifest(),
-                    decoration: const InputDecoration(
-                        hintText: 'Password (if encrypted)'),
+                if (ctrl.restoreArchiveIsEncrypted) ...[
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 200,
+                    child: TextField(
+                      key: const Key('restore_password_field'),
+                      controller: _passCtrl,
+                      obscureText: true,
+                      onChanged: (v) => ctrl.restorePassword = v,
+                      onSubmitted: (_) => ctrl.loadRestoreManifest(),
+                      decoration: const InputDecoration(
+                          hintText: 'Password required'),
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   style: secondaryBtnStyle(pal),
@@ -119,11 +123,12 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                         ctrl.pickSingleArchive('Select Backup File to Restore');
                     if (chosen != null) {
                       _archiveCtrl.text = chosen;
-                      ctrl.restoreArchivePath = chosen;
+                      ctrl.setRestoreArchivePath(chosen);
+                      ctrl.loadRestoreManifest();
                     }
                   },
                   icon: const Icon(Icons.folder_open_rounded, size: 16),
-                  label: const Text('Browse...'),
+                  label: Text(l10n.tr('WIZ_BROWSE')),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
@@ -301,26 +306,46 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                                 ],
                               ),
                             ),
-                            if (!ctrl.restoreToOriginal) ...[
-                              const SizedBox(height: 10),
-                              Text('Custom Destination Directory:',
-                                  style: TextStyle(
-                                      color: pal.textSecondary,
-                                      fontSize: 12.5)),
-                              const SizedBox(height: 5),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _destCtrl,
-                                      onChanged: (v) {
-                                        ctrl.restoreDestDir = v;
-                                        ctrl.setDefaultDestination(v);
-                                      },
-                                    ),
-                                  ),
+                            const SizedBox(height: 10),
+                            Text(
+                              ctrl.restoreToOriginal
+                                  ? 'Original File Location(s):'
+                                  : 'Custom Destination Directory:',
+                              style: TextStyle(
+                                  color: pal.textSecondary, fontSize: 12.5),
+                            ),
+                            const SizedBox(height: 5),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ctrl.restoreToOriginal
+                                      ? TextFormField(
+                                          key: ValueKey(
+                                              'restore_orig_dest_${manifest.backupId}'),
+                                          readOnly: true,
+                                          initialValue:
+                                              manifest.sourceRoots.isNotEmpty
+                                                  ? manifest.sourceRoots
+                                                      .join('; ')
+                                                  : 'Original locations from archive manifest',
+                                          style: TextStyle(
+                                              color: pal.textSecondary,
+                                              fontSize: 13),
+                                        )
+                                      : TextField(
+                                          key: const Key(
+                                              'restore_custom_dest_field'),
+                                          controller: _destCtrl,
+                                          onChanged: (v) {
+                                            ctrl.restoreDestDir = v;
+                                            ctrl.setDefaultDestination(v);
+                                          },
+                                        ),
+                                ),
+                                if (!ctrl.restoreToOriginal) ...[
                                   const SizedBox(width: 8),
                                   OutlinedButton.icon(
+                                    key: const Key('restore_dest_browse_btn'),
                                     style: secondaryBtnStyle(pal),
                                     onPressed: () {
                                       final chosen = ctrl.pickFolder(
@@ -333,11 +358,11 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                                     },
                                     icon: const Icon(Icons.folder_open_rounded,
                                         size: 16),
-                                    label: const Text('Browse...'),
+                                    label: Text(l10n.tr('WIZ_BROWSE')),
                                   ),
                                 ],
-                              ),
-                            ],
+                              ],
+                            ),
                             const SizedBox(height: 14),
                             Divider(height: 1, color: pal.borderSubtle),
                             const SizedBox(height: 12),
@@ -386,7 +411,7 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                                   const SizedBox(width: 4),
                                   Expanded(
                                     child: Text(
-                                      'Verify SHA-256 Checksums after restore',
+                                      l10n.tr('REST_VERIFY_LABEL'),
                                       style: TextStyle(
                                           color: pal.textPrimary, fontSize: 13),
                                     ),
@@ -528,6 +553,19 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
       _selectedTargetDisk =
           nonOs.isNotEmpty ? nonOs.first.diskNumber : disks.first.diskNumber;
     }
+    final partDrives = ctrl.connectedDrives
+        .where((d) => d.isReady && d.driveLetter.isNotEmpty)
+        .map((d) => d.driveLetter)
+        .toList();
+    if (_selectedTargetPartitionDrive.isEmpty && partDrives.isNotEmpty) {
+      final nonSys = ctrl.connectedDrives
+          .where((d) => d.isReady && !d.isSystemDrive && d.driveLetter.isNotEmpty);
+      _selectedTargetPartitionDrive =
+          nonSys.isNotEmpty ? nonSys.first.driveLetter : partDrives.first;
+    }
+    final canStartSysRestore = _selectedSourcePartition < 0
+        ? _selectedTargetDisk >= 0
+        : _selectedTargetPartitionDrive.isNotEmpty;
     final prog = ctrl.sysImgProgress;
 
     return Column(
@@ -602,37 +640,40 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                           itemBuilder: (_, idx) {
                             final p = sys.partitions[idx];
                             final selected = _selectedSourcePartition == idx;
-                            return ListTile(
-                              selected: selected,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                side: BorderSide(
-                                  color: selected
-                                      ? pal.accent
-                                      : pal.borderSubtle,
+                            return Material(
+                              color: Colors.transparent,
+                              child: ListTile(
+                                selected: selected,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  side: BorderSide(
+                                    color: selected
+                                        ? pal.accent
+                                        : pal.borderSubtle,
+                                  ),
                                 ),
+                                tileColor: pal.windowBg,
+                                leading: PillBadge(
+                                  text: p.role.toUpperCase(),
+                                  bgColor: pal.accentSoft,
+                                  textColor: pal.accent,
+                                ),
+                                title: Text(
+                                  'Part ${p.partitionNumber}: ${p.displayName}',
+                                  style: TextStyle(
+                                      color: pal.textPrimary,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                                subtitle: Text(
+                                  'Size: ${formatBytes(p.sizeBytes)} • Offset: ${formatBytes(p.offsetBytes)}',
+                                  style: TextStyle(
+                                      color: pal.textMuted, fontSize: 11.5),
+                                ),
+                                onTap: () => setState(() =>
+                                    _selectedSourcePartition =
+                                        selected ? -1 : idx),
                               ),
-                              tileColor: pal.windowBg,
-                              leading: PillBadge(
-                                text: p.role.toUpperCase(),
-                                bgColor: pal.accentSoft,
-                                textColor: pal.accent,
-                              ),
-                              title: Text(
-                                'Part ${p.partitionNumber}: ${p.displayName}',
-                                style: TextStyle(
-                                    color: pal.textPrimary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Text(
-                                'Size: ${formatBytes(p.sizeBytes)} • Offset: ${formatBytes(p.offsetBytes)}',
-                                style: TextStyle(
-                                    color: pal.textMuted, fontSize: 11.5),
-                              ),
-                              onTap: () => setState(() =>
-                                  _selectedSourcePartition =
-                                      selected ? -1 : idx),
                             );
                           },
                         ),
@@ -695,16 +736,49 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                         },
                       ),
                       const SizedBox(height: 10),
-                      SwitchListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        value: _repairBootWithBcdboot,
-                        onChanged: (v) =>
-                            setState(() => _repairBootWithBcdboot = v),
-                        title: Text(
-                          'Refresh disk layout & repair boot records after restore',
-                          style:
-                              TextStyle(color: pal.textPrimary, fontSize: 12.5),
+                      if (_selectedSourcePartition >= 0) ...[
+                        DropdownButtonFormField<String>(
+                          key: const Key('restore_target_partition_dropdown'),
+                          isExpanded: true,
+                          initialValue:
+                              partDrives.contains(_selectedTargetPartitionDrive)
+                                  ? _selectedTargetPartitionDrive
+                                  : null,
+                          dropdownColor: pal.popupBg,
+                          decoration: const InputDecoration(
+                              labelText: 'Target Partition Drive Letter'),
+                          items: ctrl.connectedDrives
+                              .where((d) => d.isReady && d.driveLetter.isNotEmpty)
+                              .map((d) => DropdownMenuItem(
+                                    value: d.driveLetter,
+                                    child: Text(
+                                      '${d.driveLetter} ${d.volumeLabel} (${formatBytes(d.totalBytes)})${d.isSystemDrive ? " [LIVE OS]" : ""}',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(
+                                  () => _selectedTargetPartitionDrive = v);
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _repairBootWithBcdboot,
+                          onChanged: (v) =>
+                              setState(() => _repairBootWithBcdboot = v),
+                          title: Text(
+                            'Refresh disk layout & repair boot records after restore',
+                            style: TextStyle(
+                                color: pal.textPrimary, fontSize: 12.5),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -734,7 +808,7 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                         height: 42,
                         child: ElevatedButton.icon(
                           style: successBtnStyle(pal),
-                          onPressed: prog.isRunning
+                          onPressed: (prog.isRunning || !canStartSysRestore)
                               ? null
                               : () {
                                   ctrl.startSystemImageRestore(
@@ -743,6 +817,10 @@ class _RestoreStudioViewState extends State<RestoreStudioView> {
                                     targetDiskNumber: _selectedTargetDisk,
                                     sourcePartitionIndex:
                                         _selectedSourcePartition,
+                                    targetPartitionDrive:
+                                        _selectedSourcePartition >= 0
+                                            ? _selectedTargetPartitionDrive
+                                            : '',
                                     repairBootWithBcdboot:
                                         _repairBootWithBcdboot,
                                   );

@@ -46,8 +46,13 @@ public:
     void Save();
     void Load();
 
+    // Exposed for unit testing DPAPI secret protection at rest.
+    static std::string ProtectSecret(const std::string& plain);
+    static std::string UnprotectSecret(const std::string& stored);
+
 private:
     void SchedulerLoop();
+    void SaveLocked();
 
     BackupEngine* m_backupEngine = nullptr;
     std::vector<BackupProfile> m_profiles;

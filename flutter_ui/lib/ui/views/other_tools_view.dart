@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import '../modals/tool_modals_archive.dart';
@@ -148,7 +149,6 @@ class _OtherToolsViewState extends State<OtherToolsView> {
   ];
 
   bool _pxeRunning = false;
-  String _searchQuery = '';
 
   @override
   void initState() {
@@ -210,6 +210,7 @@ class _OtherToolsViewState extends State<OtherToolsView> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final pal = ctrl.palette;
+    final l10n = Localization.instance;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(28, 22, 28, 28),
@@ -217,87 +218,29 @@ class _OtherToolsViewState extends State<OtherToolsView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PageHeader(
-            title: 'Other Tools',
-            subtitle:
-                'Production system recovery, virtual drive mounting, archive maintenance, PXE network boot, and Windows service repair utilities.',
+            title: l10n.tr('TOOLS_TITLE'),
+            subtitle: l10n.tr('TOOLS_SUBTITLE'),
             accentColor: pal.accent,
             pal: pal,
             trailing: PillBadge(
-              text: ctrl.isProcessElevated ? 'ADMIN ELEVATED' : 'STANDARD USER',
+              text: ctrl.isProcessElevated
+                  ? l10n.tr('TOOLS_ADMIN')
+                  : l10n.tr('TOOLS_USER'),
               bgColor: ctrl.isProcessElevated ? pal.successSoft : pal.accentSoft,
               textColor: ctrl.isProcessElevated ? pal.success : pal.accent,
             ),
           ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              Icon(Icons.handyman_rounded, size: 17, color: pal.accent),
-              const SizedBox(width: 8),
-              Text(
-                'Common Tools',
-                style: TextStyle(
-                  color: pal.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const Spacer(),
-              SizedBox(
-                width: 240,
-                height: 34,
-                child: TextField(
-                  onChanged: (v) => setState(() => _searchQuery = v.trim()),
-                  style: TextStyle(color: pal.textPrimary, fontSize: 12.5),
-                  decoration: InputDecoration(
-                    hintText: 'Search tools...',
-                    hintStyle: TextStyle(color: pal.textMuted, fontSize: 12),
-                    prefixIcon: Icon(Icons.search_rounded,
-                        size: 16, color: pal.textMuted),
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                '${_tools.length} Native Utilities',
-                style: TextStyle(color: pal.textMuted, fontSize: 12),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Divider(height: 1.5, color: pal.borderDefault),
-          const SizedBox(height: 20),
+          const SizedBox(height: 6),
           LayoutBuilder(
             builder: (context, constraints) {
-              final q = _searchQuery.toLowerCase();
-              final visibleTools = q.isEmpty
-                  ? _tools
-                  : _tools
-                      .where((t) =>
-                          t.title.toLowerCase().contains(q) ||
-                          t.description.toLowerCase().contains(q))
-                      .toList();
               final w = constraints.maxWidth;
               final cols = w >= 980
                   ? 5
                   : (w >= 720 ? 4 : (w >= 480 ? 3 : 2));
-              if (visibleTools.isEmpty) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 40),
-                    child: Text(
-                      'No tools match "$_searchQuery".',
-                      style: TextStyle(color: pal.textMuted, fontSize: 13),
-                    ),
-                  ),
-                );
-              }
               return GridView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                itemCount: visibleTools.length,
+                itemCount: _tools.length,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: cols,
                   mainAxisSpacing: 16,
@@ -305,15 +248,15 @@ class _OtherToolsViewState extends State<OtherToolsView> {
                   childAspectRatio: 1.18,
                 ),
                 itemBuilder: (context, idx) {
-                  final tool = visibleTools[idx];
+                  final tool = _tools[idx];
                   final iconColor = tool.color(pal);
                   final isPxeActive =
                       tool.id == CommonToolId.pxeServer && _pxeRunning;
 
                   return _CommonToolTile(
                     key: Key('other_tool_${tool.id.name}'),
-                    title: tool.title,
-                    description: tool.description,
+                    title: l10n.tr('TOOL_${tool.id.name}_T'),
+                    description: l10n.tr('TOOL_${tool.id.name}_D'),
                     icon: tool.icon,
                     iconColor: iconColor,
                     badgeText: isPxeActive ? 'LIVE' : null,

@@ -902,10 +902,14 @@ static void RunSealTests(const std::filesystem::path& testRoot) {
         assert(loadedExt.supportEmail == "help@custom.example.org");
 
         NotInstalledPromptInfo prompt = ShellAssociation::BuildNotInstalledPromptInfoFor(loadedExt, L"C:\\vault\\backup.pdi");
-        assert(prompt.bodyText.find(L"is not installed in this system") != std::wstring::npos);
+        assert(prompt.mainInstruction == L"Preserve Data Studio was not found on this system.");
+        assert(prompt.bodyText == L"Preserve Data Studio is not installed in this system, only the software can restore this exclusive backup archive format. Please install the software and try again later.");
+        assert(prompt.bodyText.find(L"Selected File:") == std::wstring::npos);
+        assert(prompt.bodyText.find(L"Support:") == std::wstring::npos);
+        assert(prompt.downloadButtonLabel == L"Install Software");
+        assert(prompt.laterButtonLabel == L"Install and Backup Later");
+        assert(prompt.footerHyperlinkHtml.empty());
         assert(prompt.downloadUrl == L"https://custom.example.org/install-pds");
-        assert(prompt.footerHyperlinkHtml.find(L"https://custom.example.org/install-pds") != std::wstring::npos);
-        assert(prompt.footerHyperlinkHtml.find(L"<a href=\"https://custom.example.org/install-pds\">") != std::wstring::npos);
 
         ExtData::Instance().Reload();
         std::cout << " -> PDSEAL01 exclusive container, tamper rejection, & ExtData prompt passed!\n";
@@ -1343,6 +1347,80 @@ static void RunSystemImageTests(const std::filesystem::path& testRoot) {
               << plan.systemPartitions.size() << " parts) passed!\n";
 }
 
+static void RunHardeningTests(const std::filesystem::path& testRoot) {
+    std::cout << "[TEST 20] Testing DPAPI secret protection, atomic file I/O & AppSettings JSON hardening...\n";
+    std::filesystem::create_directories(testRoot);
+
+    // A. DPAPI secret roundtrip, empty string, and legacy plaintext fallback
+    PDS_CHECK(TaskScheduler::ProtectSecret("").empty());
+    PDS_CHECK(TaskScheduler::UnprotectSecret("").empty());
+    const std::string plain = "S3cr3t!P@ss_2026_UTF8_हिंदी";
+    const std::string sealed = TaskScheduler::ProtectSecret(plain);
+    PDS_CHECK(sealed.rfind("dpapi:", 0) == 0);
+    PDS_CHECK(sealed.find(plain) == std::string::npos);
+    PDS_CHECK(TaskScheduler::ProtectSecret(sealed) == sealed); // idempotent
+    PDS_CHECK(TaskScheduler::UnprotectSecret(sealed) == plain);
+    PDS_CHECK(TaskScheduler::UnprotectSecret("legacy_plaintext") == "legacy_plaintext");
+
+    // B. AppSettings minified JSON load, numeric clamping, and atomic save
+    const auto tmpCfg = testRoot / "hardened_settings.json";
+    {
+        std::ofstream f(tmpCfg, std::ios::binary | std::ios::trunc);
+        f << R"({"defaultDestinationDirectory":"D:\\Vault:Test","themeId":99,"languageCode":"hi","defaultCompressionLevel":-5,"threadPoolCores":999,"updateChannel":4,"verifyChecksumsAfterRestore":false})";
+    }
+    const auto prevSettings = AppSettings::Instance().Get();
+    PDS_CHECK(AppSettings::Instance().LoadFromFile(tmpCfg));
+    const auto loaded = AppSettings::Instance().Get();
+    PDS_CHECK(loaded.defaultDestinationDirectory == "D:\\Vault:Test");
+    PDS_CHECK(loaded.themeId == 2);
+    PDS_CHECK(loaded.languageCode == "hi");
+    PDS_CHECK(loaded.defaultCompressionLevel == 0);
+    PDS_CHECK(loaded.threadPoolCores == 256);
+    PDS_CHECK(loaded.updateChannel == 2);
+    PDS_CHECK(loaded.verifyChecksumsAfterRestore == false);
+    PDS_CHECK(AppSettings::Instance().SaveToFile(tmpCfg));
+    PDS_CHECK(AppSettings::Instance().LoadFromFile(tmpCfg));
+    PDS_CHECK(AppSettings::Instance().Get().languageCode == "hi");
+    // Restore original settings in memory so nothing else in the test run shifts
+    AppSettings::Instance().GetMutable() = prevSettings;
+
+    // C. HealthChecker Unicode legacy ZIP check (ensures _wfopen path works cleanly)
+    const auto uniZipPath = testRoot / Utf8ToPath("health_caf\xC3\xA9.zip");
+    {
+        mz_zip_archive zw{};
+        PDS_CHECK(mz_zip_writer_init_heap(&zw, 0, 0));
+        const char* sample = "Unicode ZIP integrity check payload";
+        PDS_CHECK(mz_zip_writer_add_mem(&zw, "hello.txt", sample, std::strlen(sample), MZ_BEST_COMPRESSION));
+        void* zBuf = nullptr;
+        size_t zLen = 0;
+        PDS_CHECK(mz_zip_writer_finalize_heap_archive(&zw, &zBuf, &zLen));
+        {
+            std::ofstream zOut(uniZipPath, std::ios::binary | std::ios::trunc);
+            zOut.write(static_cast<const char*>(zBuf), static_cast<std::streamsize>(zLen));
+        }
+        mz_free(zBuf);
+        mz_zip_writer_end(&zw);
+    }
+    const ArchiveHealthReport uniRep = HealthChecker::VerifyArchive(uniZipPath, "");
+    PDS_CHECK(uniRep.overallArchiveHealthy);
+    PDS_CHECK(uniRep.healthyEntries == 1);
+    PDS_CHECK(uniRep.corruptedEntries == 0);
+
+    // D. HealthChecker must report empty/corrupt .pdi clearly and never fake matching computedSha256
+    const auto badPdiPath = testRoot / "empty_bad.pdi";
+    {
+        std::ofstream f(badPdiPath, std::ios::binary | std::ios::trunc);
+        f << "PDSEAL01" << std::string(96, '\0');
+    }
+    const ArchiveHealthReport badRep = HealthChecker::VerifyArchive(badPdiPath, "");
+    PDS_CHECK(!badRep.overallArchiveHealthy);
+    for (const auto& r : badRep.records) {
+        if (!r.isHealthy) PDS_CHECK(r.computedSha256 != r.manifestSha256);
+    }
+
+    std::cout << " -> DPAPI secret sealing, legacy fallback, atomic writes, JSON clamping & HealthChecker fixes passed!\n";
+}
+
 void RunEngineTests() {
     std::filesystem::path testRoot = std::filesystem::current_path() / "test_sandbox";
     std::filesystem::path srcDir = testRoot / "source_data";
@@ -1352,6 +1430,7 @@ void RunEngineTests() {
     RunSystemToolsTests(testRoot);
     RunPxeTests(testRoot);
     RunSystemImageTests(testRoot);
+    RunHardeningTests(testRoot);
 
     // Clean test sandbox
     std::filesystem::remove_all(testRoot);

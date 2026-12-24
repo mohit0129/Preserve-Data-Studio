@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -42,7 +43,7 @@ std::unique_ptr<BackupEngine> g_backupEngine;
 std::unique_ptr<RestoreEngine> g_restoreEngine;
 std::unique_ptr<TaskScheduler> g_taskScheduler;
 std::mutex g_initMutex;
-bool g_initialized = false;
+std::atomic<bool> g_initialized{false};
 
 std::mutex g_cbMutex;
 bool g_backupCbReady = false;
@@ -164,10 +165,11 @@ PDS_API void pds_shutdown(void) {
     if (g_taskScheduler) {
         g_taskScheduler->Shutdown();
     }
-    g_taskScheduler.reset();
-    g_restoreEngine.reset();
+    // Destroy engines before scheduler so any in-flight completion callback stays valid.
     g_backupEngine.reset();
-    g_initialized = false;
+    g_restoreEngine.reset();
+    g_taskScheduler.reset();
+    g_initialized.store(false);
 }
 
 PDS_API const char* pds_get_system_info_json(void) {
@@ -313,6 +315,7 @@ PDS_API const char* pds_get_settings_json(void) {
     j["enableSoundNotifications"] = s.enableSoundNotifications;
     j["autoRegisterShellAssociation"] = s.autoRegisterShellAssociation;
     j["autoCheckUpdatesOnStartup"] = s.autoCheckUpdatesOnStartup;
+    j["runEngineInBackground"] = s.runEngineInBackground;
     j["updateChannel"] = s.updateChannel;
     j["lastUpdateCheckIso"] = s.lastUpdateCheckIso;
     return AllocCString(j.dump());
@@ -323,18 +326,45 @@ PDS_API int32_t pds_save_settings_json(const char* settingsJsonUtf8) {
     if (!settingsJsonUtf8) return 0;
     try {
         json j = json::parse(settingsJsonUtf8);
+        if (!j.is_object()) return 0;
         auto& s = AppSettings::Instance().GetMutable();
-        if (j.contains("defaultDestinationDirectory")) s.defaultDestinationDirectory = j["defaultDestinationDirectory"].get<std::string>();
-        if (j.contains("defaultArchiveOpenDirectory")) s.defaultArchiveOpenDirectory = j["defaultArchiveOpenDirectory"].get<std::string>();
-        if (j.contains("themeId")) s.themeId = j["themeId"].get<int>();
-        if (j.contains("languageCode")) s.languageCode = j["languageCode"].get<std::string>();
-        if (j.contains("defaultCompressionLevel")) s.defaultCompressionLevel = j["defaultCompressionLevel"].get<int>();
-        if (j.contains("threadPoolCores")) s.threadPoolCores = j["threadPoolCores"].get<int>();
-        if (j.contains("verifyChecksumsAfterRestore")) s.verifyChecksumsAfterRestore = j["verifyChecksumsAfterRestore"].get<bool>();
-        if (j.contains("enableSoundNotifications")) s.enableSoundNotifications = j["enableSoundNotifications"].get<bool>();
-        if (j.contains("autoRegisterShellAssociation")) s.autoRegisterShellAssociation = j["autoRegisterShellAssociation"].get<bool>();
-        if (j.contains("autoCheckUpdatesOnStartup")) s.autoCheckUpdatesOnStartup = j["autoCheckUpdatesOnStartup"].get<bool>();
-        if (j.contains("updateChannel")) s.updateChannel = j["updateChannel"].get<int>();
+        if (j.contains("defaultDestinationDirectory") && j["defaultDestinationDirectory"].is_string()) {
+            s.defaultDestinationDirectory = j["defaultDestinationDirectory"].get<std::string>();
+        }
+        if (j.contains("defaultArchiveOpenDirectory") && j["defaultArchiveOpenDirectory"].is_string()) {
+            s.defaultArchiveOpenDirectory = j["defaultArchiveOpenDirectory"].get<std::string>();
+        }
+        if (j.contains("themeId") && j["themeId"].is_number_integer()) {
+            s.themeId = j["themeId"].get<int>();
+        }
+        if (j.contains("languageCode") && j["languageCode"].is_string()) {
+            s.languageCode = j["languageCode"].get<std::string>();
+        }
+        if (j.contains("defaultCompressionLevel") && j["defaultCompressionLevel"].is_number_integer()) {
+            s.defaultCompressionLevel = j["defaultCompressionLevel"].get<int>();
+        }
+        if (j.contains("threadPoolCores") && j["threadPoolCores"].is_number_integer()) {
+            s.threadPoolCores = j["threadPoolCores"].get<int>();
+        }
+        if (j.contains("verifyChecksumsAfterRestore") && j["verifyChecksumsAfterRestore"].is_boolean()) {
+            s.verifyChecksumsAfterRestore = j["verifyChecksumsAfterRestore"].get<bool>();
+        }
+        if (j.contains("enableSoundNotifications") && j["enableSoundNotifications"].is_boolean()) {
+            s.enableSoundNotifications = j["enableSoundNotifications"].get<bool>();
+        }
+        if (j.contains("autoRegisterShellAssociation") && j["autoRegisterShellAssociation"].is_boolean()) {
+            s.autoRegisterShellAssociation = j["autoRegisterShellAssociation"].get<bool>();
+        }
+        if (j.contains("autoCheckUpdatesOnStartup") && j["autoCheckUpdatesOnStartup"].is_boolean()) {
+            s.autoCheckUpdatesOnStartup = j["autoCheckUpdatesOnStartup"].get<bool>();
+        }
+        if (j.contains("runEngineInBackground") && j["runEngineInBackground"].is_boolean()) {
+            s.runEngineInBackground = j["runEngineInBackground"].get<bool>();
+        }
+        if (j.contains("updateChannel") && j["updateChannel"].is_number_integer()) {
+            s.updateChannel = j["updateChannel"].get<int>();
+        }
+        AppSettings::ClampSettings(s);
         AppSettings::Instance().Save();
         return 1;
     } catch (...) {
@@ -1522,6 +1552,216 @@ PDS_API void pds_sysimg_cancel(void) {
 
 PDS_API void pds_sysimg_reset(void) {
     SystemImageEngine::Instance().ResetProgress();
+}
+
+} // extern "C"
+
+namespace {
+
+constexpr const wchar_t* kDaemonPipeName = L"\\\\.\\pipe\\PreserveDataStudioEngine";
+constexpr const wchar_t* kDaemonRunRegPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr const wchar_t* kDaemonRunValueName = L"PreserveDataEngine";
+
+std::string DaemonPipeRequestInternal(const std::string& reqJson, int timeoutMs) {
+    const DWORD waitMs = (timeoutMs > 0) ? static_cast<DWORD>(timeoutMs) : 120;
+    const DWORD ioTimeoutMs = (timeoutMs > 1500) ? static_cast<DWORD>(timeoutMs) : 1500;
+    if (!WaitNamedPipeW(kDaemonPipeName, waitMs)) {
+        return R"({"ok":false,"running":false})";
+    }
+    HANDLE hPipe = CreateFileW(
+        kDaemonPipeName,
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED,
+        nullptr);
+    if (hPipe == INVALID_HANDLE_VALUE) {
+        return R"({"ok":false,"running":false})";
+    }
+
+    std::string payload = reqJson;
+    if (payload.empty() || payload.back() != '\n') payload.push_back('\n');
+
+    HANDLE hEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!hEv) {
+        CloseHandle(hPipe);
+        return R"({"ok":false,"running":false,"error":"event_failed"})";
+    }
+
+    size_t sent = 0;
+    while (sent < payload.size()) {
+        ResetEvent(hEv);
+        OVERLAPPED ov{};
+        ov.hEvent = hEv;
+        DWORD toWrite = static_cast<DWORD>((std::min)(payload.size() - sent, size_t{65536}));
+        DWORD written = 0;
+        BOOL wOk = WriteFile(hPipe, payload.data() + sent, toWrite, &written, &ov);
+        if (!wOk && GetLastError() == ERROR_IO_PENDING) {
+            if (WaitForSingleObject(hEv, ioTimeoutMs) == WAIT_OBJECT_0) {
+                wOk = GetOverlappedResult(hPipe, &ov, &written, FALSE);
+            } else {
+                CancelIoEx(hPipe, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
+                CloseHandle(hEv);
+                CloseHandle(hPipe);
+                return R"({"ok":false,"running":false,"error":"write_timeout"})";
+            }
+        }
+        if (!wOk || written == 0) {
+            CloseHandle(hEv);
+            CloseHandle(hPipe);
+            return R"({"ok":false,"running":false,"error":"write_failed"})";
+        }
+        sent += written;
+    }
+
+    std::string resp;
+    resp.reserve(1024);
+    char buf[8192];
+    constexpr size_t kMaxResp = 4 * 1024 * 1024;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ioTimeoutMs);
+    while (resp.size() < kMaxResp) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        DWORD remainMs = static_cast<DWORD>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        if (remainMs == 0) remainMs = 1;
+
+        ResetEvent(hEv);
+        OVERLAPPED ov{};
+        ov.hEvent = hEv;
+        DWORD readBytes = 0;
+        BOOL rOk = ReadFile(hPipe, buf, sizeof(buf), &readBytes, &ov);
+        if (!rOk && GetLastError() == ERROR_IO_PENDING) {
+            if (WaitForSingleObject(hEv, remainMs) == WAIT_OBJECT_0) {
+                rOk = GetOverlappedResult(hPipe, &ov, &readBytes, FALSE);
+            } else {
+                CancelIoEx(hPipe, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
+                break;
+            }
+        }
+        if (!rOk || readBytes == 0) break;
+        resp.append(buf, readBytes);
+        auto nl = resp.find('\n');
+        if (nl != std::string::npos) {
+            resp.resize(nl);
+            break;
+        }
+    }
+    CloseHandle(hEv);
+    CloseHandle(hPipe);
+    if (resp.empty()) return R"({"ok":false,"running":false,"error":"empty_response"})";
+    return resp;
+}
+
+} // namespace
+
+extern "C" {
+
+PDS_API const char* pds_daemon_request_json(const char* requestJsonUtf8, int32_t timeoutMs) {
+    std::string req = requestJsonUtf8 ? requestJsonUtf8 : R"({"cmd":"ping"})";
+    return AllocCString(DaemonPipeRequestInternal(req, timeoutMs));
+}
+
+PDS_API int32_t pds_daemon_start(const char* exeDirUtf8) {
+    std::string pingResp = DaemonPipeRequestInternal(R"({"cmd":"ping"})", 80);
+    auto pingJson = json::parse(pingResp, nullptr, false);
+    if (pingJson.is_object() && pingJson.value("ok", false)) {
+        return 1; // Already running
+    }
+
+    std::wstring dirW;
+    if (exeDirUtf8 && exeDirUtf8[0]) {
+        dirW = Utf8ToWide(exeDirUtf8);
+    } else {
+        wchar_t selfPath[MAX_PATH] = {0};
+        if (GetModuleFileNameW(nullptr, selfPath, MAX_PATH)) {
+            dirW = std::filesystem::path(selfPath).parent_path().wstring();
+        }
+    }
+    std::filesystem::path daemonPath = std::filesystem::path(dirW) / L"PreserveDataEngine.exe";
+    std::error_code ec;
+    if (!std::filesystem::exists(daemonPath, ec)) {
+        return 0;
+    }
+
+    std::wstring cmdLine = L"\"" + daemonPath.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    BOOL started = CreateProcessW(
+        daemonPath.c_str(),
+        &cmdLine[0],
+        nullptr,
+        nullptr,
+        FALSE,
+        DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+        nullptr,
+        dirW.empty() ? nullptr : dirW.c_str(),
+        &si,
+        &pi);
+    if (!started) {
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+PDS_API int32_t pds_daemon_stop(void) {
+    std::string resp = DaemonPipeRequestInternal(R"({"cmd":"shutdown"})", 300);
+    auto j = json::parse(resp, nullptr, false);
+    return (j.is_object() && j.value("ok", false)) ? 1 : 0;
+}
+
+PDS_API int32_t pds_daemon_get_autostart(void) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kDaemonRunRegPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return 0;
+    }
+    DWORD type = 0;
+    DWORD size = 0;
+    LONG rc = RegQueryValueExW(hKey, kDaemonRunValueName, nullptr, &type, nullptr, &size);
+    RegCloseKey(hKey);
+    return (rc == ERROR_SUCCESS && type == REG_SZ && size > sizeof(wchar_t)) ? 1 : 0;
+}
+
+PDS_API int32_t pds_daemon_set_autostart(int32_t enabled, const char* exeDirUtf8) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kDaemonRunRegPath, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return 0;
+    }
+    LONG rc = ERROR_SUCCESS;
+    if (enabled) {
+        std::wstring dirW;
+        if (exeDirUtf8 && exeDirUtf8[0]) {
+            dirW = Utf8ToWide(exeDirUtf8);
+        } else {
+            wchar_t selfPath[MAX_PATH] = {0};
+            if (GetModuleFileNameW(nullptr, selfPath, MAX_PATH)) {
+                dirW = std::filesystem::path(selfPath).parent_path().wstring();
+            }
+        }
+        std::wstring val = L"\"" + (std::filesystem::path(dirW) / L"PreserveDataEngine.exe").wstring() + L"\"";
+        rc = RegSetValueExW(
+            hKey,
+            kDaemonRunValueName,
+            0,
+            REG_SZ,
+            reinterpret_cast<const BYTE*>(val.c_str()),
+            static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t)));
+    } else {
+        rc = RegDeleteValueW(hKey, kDaemonRunValueName);
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
+    }
+    RegCloseKey(hKey);
+    return (rc == ERROR_SUCCESS) ? 1 : 0;
 }
 
 } // extern "C"

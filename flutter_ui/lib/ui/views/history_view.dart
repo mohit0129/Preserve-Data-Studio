@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
@@ -10,6 +11,7 @@ class HistoryView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pal = controller.palette;
+    final l10n = Localization.instance;
     final events = controller.activityEvents;
 
     return Padding(
@@ -18,20 +20,32 @@ class HistoryView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PageHeader(
-            title: 'Execution Audit Trail & History Log',
-            subtitle:
-                'Complete persistent record of all backup, restore, and integrity checks performed.',
+            title: l10n.tr('HIST_TITLE'),
+            subtitle: l10n.tr('HIST_SUBTITLE'),
             accentColor: pal.accent,
             pal: pal,
           ),
           SizedBox(
-            width: 200,
+            width: 220,
             height: 36,
             child: OutlinedButton.icon(
               style: secondaryBtnStyle(pal),
-              onPressed: controller.clearActivityHistory,
+              onPressed: events.isEmpty
+                  ? null
+                  : () async {
+                      final ok = await showConfirmYesNoDialog(
+                        context,
+                        pal: pal,
+                        title: 'Clear All Activity History?',
+                        message:
+                            'Are you sure you want to delete all ${events.length} activity log entries?\n\nYour Dashboard KPI totals will stay preserved.',
+                        yesLabel: 'Yes, Clear',
+                        noLabel: 'No',
+                      );
+                      if (ok) controller.clearActivityHistory();
+                    },
               icon: const Icon(Icons.delete_outline_rounded, size: 17),
-              label: const Text('Clear All History'),
+              label: Text(l10n.tr('HIST_CLEAR')),
             ),
           ),
           const SizedBox(height: 12),
@@ -41,9 +55,8 @@ class HistoryView extends StatelessWidget {
                     alignment: Alignment.topCenter,
                     child: EmptyStateCard(
                       icon: Icons.receipt_long_rounded,
-                      title: 'No Audit Logs Available',
-                      subtitle:
-                          'Completed backup, restore, and verification events will automatically appear here.',
+                      title: l10n.tr('HIST_EMPTY_TITLE'),
+                      subtitle: l10n.tr('HIST_EMPTY_SUB'),
                       pal: pal,
                     ),
                   )
@@ -62,15 +75,15 @@ class HistoryView extends StatelessWidget {
                               horizontal: 14, vertical: 11),
                           child: Row(
                             children: [
-                              _col('Timestamp', 175, pal),
-                              _col('Operation', 145, pal),
-                              _col('Profile / Target', 165, pal),
-                              _col('Files', 75, pal),
-                              _col('Data Volume', 105, pal),
-                              _col('Duration', 95, pal),
+                              _col(l10n.tr('COL_TIMESTAMP'), 175, pal),
+                              _col(l10n.tr('COL_OPERATION'), 145, pal),
+                              _col(l10n.tr('COL_PROFILE'), 165, pal),
+                              _col(l10n.tr('COL_FILES'), 75, pal),
+                              _col(l10n.tr('COL_VOLUME'), 105, pal),
+                              _col(l10n.tr('COL_DURATION'), 95, pal),
                               Expanded(
                                   child:
-                                      _hdrText('Details & Diagnostics', pal)),
+                                      _hdrText(l10n.tr('COL_DETAILS'), pal)),
                             ],
                           ),
                         ),
@@ -151,8 +164,8 @@ class HistoryView extends StatelessWidget {
                                         children: [
                                           PillBadge(
                                             text: ev.isSuccess
-                                                ? 'SUCCESS'
-                                                : 'FAILED',
+                                                ? l10n.tr('STATUS_SUCCESS')
+                                                : l10n.tr('STATUS_FAILED'),
                                             bgColor: ev.isSuccess
                                                 ? pal.successSoft
                                                 : pal.dangerSoft,

@@ -1,26 +1,112 @@
 #include "TaskScheduler.hpp"
+#include "AtomicFile.hpp"
 #include "../../third_party/json/json.hpp"
-#include <fstream>
-#include <chrono>
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
 #include <shlobj.h>
 #include <windows.h>
+#include <wincrypt.h>
+
+#pragma comment(lib, "crypt32.lib")
 
 using json = nlohmann::json;
 
 namespace PreserveData {
 
-static std::filesystem::path GetAppDataDirectory() {
+namespace {
+
+constexpr const char* kDpapiPrefix = "dpapi:";
+
+std::string BytesToBase64(const BYTE* data, DWORD len) {
+    if (!data || len == 0) return {};
+    DWORD outLen = 0;
+    if (!CryptBinaryToStringA(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &outLen)) {
+        return {};
+    }
+    std::string out(outLen, '\0');
+    if (!CryptBinaryToStringA(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, &out[0], &outLen)) {
+        return {};
+    }
+    while (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+bool Base64ToBytes(const std::string& b64, std::vector<BYTE>& out) {
+    if (b64.empty()) {
+        out.clear();
+        return true;
+    }
+    DWORD outLen = 0;
+    if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()),
+                              CRYPT_STRING_BASE64, nullptr, &outLen, nullptr, nullptr)) {
+        return false;
+    }
+    out.resize(outLen);
+    return CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()),
+                                CRYPT_STRING_BASE64, out.data(), &outLen, nullptr, nullptr) != FALSE;
+}
+
+std::filesystem::path GetAppDataDirectory() {
     wchar_t path[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, path))) {
         std::filesystem::path p = path;
         p = p / "PreserveDataStudio";
-        std::filesystem::create_directories(p);
+        std::error_code ec;
+        std::filesystem::create_directories(p, ec);
         return p;
     }
     std::filesystem::path fallback = "PreserveData_data";
-    std::filesystem::create_directories(fallback);
+    std::error_code ec;
+    std::filesystem::create_directories(fallback, ec);
     return fallback;
+}
+
+} // namespace
+
+std::string TaskScheduler::ProtectSecret(const std::string& plain) {
+    if (plain.empty()) return {};
+    if (plain.rfind(kDpapiPrefix, 0) == 0) return plain;
+
+    DATA_BLOB inBlob{};
+    inBlob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()));
+    inBlob.cbData = static_cast<DWORD>(plain.size());
+
+    DATA_BLOB outBlob{};
+    if (!CryptProtectData(&inBlob, L"PreserveDataStudioProfileSecret",
+                          nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        return plain;
+    }
+    std::string encoded = BytesToBase64(outBlob.pbData, outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    if (encoded.empty()) return plain;
+    return std::string(kDpapiPrefix) + encoded;
+}
+
+std::string TaskScheduler::UnprotectSecret(const std::string& stored) {
+    if (stored.empty()) return {};
+    if (stored.rfind(kDpapiPrefix, 0) != 0) {
+        // Legacy plaintext entry — returned transparently and re-encrypted on next Save().
+        return stored;
+    }
+    std::vector<BYTE> cipher;
+    if (!Base64ToBytes(stored.substr(std::strlen(kDpapiPrefix)), cipher) || cipher.empty()) {
+        return {};
+    }
+    DATA_BLOB inBlob{};
+    inBlob.pbData = cipher.data();
+    inBlob.cbData = static_cast<DWORD>(cipher.size());
+
+    DATA_BLOB outBlob{};
+    if (!CryptUnprotectData(&inBlob, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &outBlob)) {
+        return {};
+    }
+    std::string plain(reinterpret_cast<const char*>(outBlob.pbData), outBlob.cbData);
+    SecureZeroMemory(outBlob.pbData, outBlob.cbData);
+    LocalFree(outBlob.pbData);
+    return plain;
 }
 
 TaskScheduler::TaskScheduler() = default;
@@ -30,8 +116,12 @@ TaskScheduler::~TaskScheduler() {
 }
 
 void TaskScheduler::Initialize(BackupEngine* backupEngine) {
+    // Prevent overwriting a joinable std::thread (which would invoke std::terminate).
+    if (m_schedulerThread.joinable()) {
+        Shutdown();
+    }
     m_backupEngine = backupEngine;
-    m_storagePath = (GetAppDataDirectory() / "profiles.json").string();
+    m_storagePath = PathToUtf8(GetAppDataDirectory() / "profiles.json");
     Load();
 
     m_running = true;
@@ -62,7 +152,7 @@ void TaskScheduler::AddOrUpdateProfile(const BackupProfile& profile) {
     if (!found) {
         m_profiles.push_back(profile);
     }
-    Save();
+    SaveLocked();
 }
 
 void TaskScheduler::DeleteProfile(const std::string& profileId) {
@@ -71,7 +161,7 @@ void TaskScheduler::DeleteProfile(const std::string& profileId) {
         std::remove_if(m_profiles.begin(), m_profiles.end(), [&](const BackupProfile& p) { return p.id == profileId; }),
         m_profiles.end()
     );
-    Save();
+    SaveLocked();
 }
 
 std::vector<BackupProfile> TaskScheduler::GetProfiles() {
@@ -97,6 +187,9 @@ bool TaskScheduler::RunProfile(const std::string& profileId, std::function<void(
 
     BackupProfile prof;
     if (!GetProfile(profileId, prof)) {
+        return false;
+    }
+    if (prof.sourcePaths.empty() || prof.destinationDirectory.empty()) {
         return false;
     }
 
@@ -127,12 +220,13 @@ bool TaskScheduler::RunProfile(const std::string& profileId, std::function<void(
             std::lock_guard<std::mutex> lock(m_mutex);
             for (auto& p : m_profiles) {
                 if (p.id == profileId) {
-                    p.lastRunEpoch = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                    p.lastRunEpoch = std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
                     p.lastRunStatus = success ? "Success: " + msg : "Failed: " + msg;
                     break;
                 }
             }
-            Save();
+            SaveLocked();
         }
         if (onComplete) onComplete(success, msg);
     };
@@ -152,13 +246,15 @@ void TaskScheduler::SchedulerLoop() {
             continue;
         }
 
-        int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         std::string targetProfileId;
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             for (const auto& prof : m_profiles) {
-                if (prof.scheduleEnabled && prof.scheduleIntervalMinutes > 0) {
+                if (prof.scheduleEnabled && prof.scheduleIntervalMinutes > 0 &&
+                    !prof.sourcePaths.empty() && !prof.destinationDirectory.empty()) {
                     int64_t intervalSeconds = static_cast<int64_t>((std::max)(1, prof.scheduleIntervalMinutes)) * 60LL;
                     if (now - prof.lastRunEpoch >= intervalSeconds) {
                         targetProfileId = prof.id;
@@ -174,7 +270,7 @@ void TaskScheduler::SchedulerLoop() {
     }
 }
 
-void TaskScheduler::Save() {
+void TaskScheduler::SaveLocked() {
     if (m_storagePath.empty()) return;
     try {
         json j = json::array();
@@ -188,41 +284,62 @@ void TaskScheduler::Save() {
             pj["compressionLevel"] = static_cast<int>(p.compressionLevel);
             pj["excludePatterns"] = p.excludePatterns;
             pj["enableEncryption"] = p.enableEncryption;
-            pj["encryptionPassword"] = p.encryptionPassword;
+            pj["encryptionPassword"] = p.encryptionPassword.empty() ? "" : ProtectSecret(p.encryptionPassword);
             pj["scheduleEnabled"] = p.scheduleEnabled;
-            pj["scheduleIntervalMinutes"] = p.scheduleIntervalMinutes;
+            pj["scheduleIntervalMinutes"] = (std::max)(1, p.scheduleIntervalMinutes);
             pj["lastRunEpoch"] = p.lastRunEpoch;
             pj["lastRunStatus"] = p.lastRunStatus;
-            j.push_back(pj);
+            j.push_back(std::move(pj));
         }
-        std::ofstream out(m_storagePath);
-        out << j.dump(2);
+        WriteFileAtomic(Utf8ToPath(m_storagePath), j.dump(2));
     } catch (...) {}
 }
 
+void TaskScheduler::Save() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SaveLocked();
+}
+
 void TaskScheduler::Load() {
-    if (m_storagePath.empty() || !std::filesystem::exists(m_storagePath)) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_storagePath.empty()) {
+        m_storagePath = PathToUtf8(GetAppDataDirectory() / "profiles.json");
+    }
+    const auto path = Utf8ToPath(m_storagePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return;
+    bool needsMigrationSave = false;
     try {
-        std::ifstream in(m_storagePath);
+        std::ifstream in(path, std::ios::binary);
         if (!in.is_open()) return;
-        json j = json::parse(in);
+        json j = json::parse(in, nullptr, false);
+        if (!j.is_array()) return;
         m_profiles.clear();
         for (const auto& pj : j) {
+            if (!pj.is_object()) continue;
             BackupProfile p;
             p.id = pj.value("id", "");
             p.name = pj.value("name", "Backup Task");
             p.sourcePaths = pj.value("sourcePaths", std::vector<std::string>{});
             p.destinationDirectory = pj.value("destinationDirectory", "");
             p.backupType = StringToBackupType(pj.value("backupType", "Full"));
-            p.compressionLevel = static_cast<CompressionLevel>(pj.value("compressionLevel", 6));
+            int rawLvl = pj.value("compressionLevel", 6);
+            p.compressionLevel = static_cast<CompressionLevel>(rawLvl);
             p.excludePatterns = pj.value("excludePatterns", std::vector<std::string>{});
             p.enableEncryption = pj.value("enableEncryption", false);
-            p.encryptionPassword = pj.value("encryptionPassword", "");
+            std::string rawPass = pj.value("encryptionPassword", "");
+            if (!rawPass.empty() && rawPass.rfind(kDpapiPrefix, 0) != 0) {
+                needsMigrationSave = true;
+            }
+            p.encryptionPassword = UnprotectSecret(rawPass);
             p.scheduleEnabled = pj.value("scheduleEnabled", false);
-            p.scheduleIntervalMinutes = pj.value("scheduleIntervalMinutes", 60);
+            p.scheduleIntervalMinutes = (std::max)(1, pj.value("scheduleIntervalMinutes", 60));
             p.lastRunEpoch = pj.value("lastRunEpoch", 0LL);
             p.lastRunStatus = pj.value("lastRunStatus", "Never executed");
-            m_profiles.push_back(p);
+            m_profiles.push_back(std::move(p));
+        }
+        if (needsMigrationSave) {
+            SaveLocked();
         }
     } catch (...) {}
 }

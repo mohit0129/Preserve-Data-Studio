@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
@@ -47,6 +48,7 @@ class _HealthCheckViewState extends State<HealthCheckView> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final pal = ctrl.palette;
+    final l10n = Localization.instance;
     final report = ctrl.healthReport;
 
     return Padding(
@@ -55,9 +57,8 @@ class _HealthCheckViewState extends State<HealthCheckView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PageHeader(
-            title: 'Archive Health & Integrity Center',
-            subtitle:
-                'Perform deep cryptographic SHA-256 verification and stream CRC tests across any backup archive.',
+            title: l10n.tr('HC_TITLE'),
+            subtitle: l10n.tr('HC_SUBTITLE'),
             accentColor: pal.brandTeal,
             pal: pal,
           ),
@@ -73,7 +74,7 @@ class _HealthCheckViewState extends State<HealthCheckView> {
             child: Row(
               children: [
                 Text(
-                  'Archive to Verify:',
+                  l10n.tr('HC_ARCHIVE_LABEL'),
                   style: TextStyle(
                       color: pal.textSecondary,
                       fontSize: 13,
@@ -83,25 +84,27 @@ class _HealthCheckViewState extends State<HealthCheckView> {
                 Expanded(
                   child: TextField(
                     controller: _archiveCtrl,
-                    onChanged: (v) => ctrl.healthArchivePath = v,
-                    decoration: const InputDecoration(
-                        hintText: 'Select a .pdi, .zip, or .pvault archive...'),
+                    onChanged: (v) => ctrl.setHealthArchivePath(v),
+                    decoration: InputDecoration(
+                        hintText: l10n.tr('HC_ARCHIVE_HINT')),
                   ),
                 ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 200,
-                  child: TextField(
-                    key: const Key('health_password_field'),
-                    controller: _passCtrl,
-                    obscureText: true,
-                    onChanged: (v) => ctrl.healthPassword = v,
-                    onSubmitted: (_) =>
-                        ctrl.isCheckingHealth ? null : ctrl.runHealthCheck(),
-                    decoration: const InputDecoration(
-                        hintText: 'Password (if encrypted)'),
+                if (ctrl.healthArchiveIsEncrypted) ...[
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 200,
+                    child: TextField(
+                      key: const Key('health_password_field'),
+                      controller: _passCtrl,
+                      obscureText: true,
+                      onChanged: (v) => ctrl.healthPassword = v,
+                      onSubmitted: (_) =>
+                          ctrl.isCheckingHealth ? null : ctrl.runHealthCheck(),
+                      decoration: InputDecoration(
+                          hintText: l10n.tr('HC_PASS_HINT')),
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   style: secondaryBtnStyle(pal),
@@ -110,11 +113,12 @@ class _HealthCheckViewState extends State<HealthCheckView> {
                         ctrl.pickSingleArchive('Select Backup File to Verify');
                     if (chosen != null) {
                       _archiveCtrl.text = chosen;
-                      ctrl.healthArchivePath = chosen;
+                      ctrl.setHealthArchivePath(chosen);
+                      ctrl.probeHealthArchiveEncryption();
                     }
                   },
                   icon: const Icon(Icons.folder_open_rounded, size: 16),
-                  label: const Text('Browse...'),
+                  label: Text(l10n.tr('WIZ_BROWSE')),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
@@ -123,15 +127,91 @@ class _HealthCheckViewState extends State<HealthCheckView> {
                       ctrl.isCheckingHealth ? null : () => ctrl.runHealthCheck(),
                   icon: const Icon(Icons.verified_user_rounded, size: 17),
                   label: Text(ctrl.isCheckingHealth
-                      ? 'SCANNING...'
-                      : 'RUN INTEGRITY SCAN'),
+                      ? l10n.tr('HC_SCANNING')
+                      : l10n.tr('HC_SCAN')),
                 ),
               ],
             ),
           ),
           const SizedBox(height: 12),
 
-          if (report != null) ...[
+          if (ctrl.isCheckingHealth)
+            Expanded(
+              child: Container(
+                key: const Key('health_check_loading_state'),
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: pal.cardBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: pal.borderSubtle),
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 3.2,
+                              color: pal.brandTeal,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          Text(
+                            'Checking Archive Health & Integrity...',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: pal.textPrimary,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Validating CRC32 blocks, container sealing, and SHA-256 checksums across all entries.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: pal.textSecondary,
+                              fontSize: 12.5,
+                              height: 1.45,
+                            ),
+                          ),
+                          if (ctrl.healthArchivePath.trim().isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              ctrl.healthArchivePath.trim(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: pal.textMuted,
+                                fontFamily: 'Consolas',
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              minHeight: 5,
+                              backgroundColor: pal.cardElevated,
+                              color: pal.brandTeal,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else if (report != null) ...[
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
@@ -164,8 +244,8 @@ class _HealthCheckViewState extends State<HealthCheckView> {
                       const SizedBox(width: 8),
                       Text(
                         report.overallArchiveHealthy
-                            ? 'STATUS: 100% HEALTHY - ALL CHECKSUMS MATCH'
-                            : 'STATUS: INTEGRITY ISSUES DETECTED',
+                            ? l10n.tr('HC_OK')
+                            : l10n.tr('HC_FAIL'),
                         style: TextStyle(
                           color: report.overallArchiveHealthy
                               ? pal.success
@@ -186,7 +266,7 @@ class _HealthCheckViewState extends State<HealthCheckView> {
             ),
             const SizedBox(height: 14),
             Text(
-              'Detailed File Integrity Verification Matrix:',
+              l10n.tr('HC_MATRIX'),
               style: TextStyle(
                 color: pal.textPrimary,
                 fontSize: 14.5,

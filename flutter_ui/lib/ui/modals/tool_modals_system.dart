@@ -68,25 +68,25 @@ class _AddBootMenuDialogState extends State<AddBootMenuDialog> {
   }
 
   Future<void> _removeEntry(BootEntryData entry) async {
-    if (!entry.isPreserveRecovery) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Remove Windows Boot Entry?'),
-          content: Text(
-              'Remove non-Preserve boot entry "${entry.description.isNotEmpty ? entry.description : entry.identifier}" (${entry.identifier}) from Windows BCD?\nRemoving an OS boot entry may prevent booting that entry.'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel')),
-            ElevatedButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Remove Entry')),
-          ],
-        ),
-      );
-      if (confirm != true) return;
-    }
+    final desc = entry.description.isNotEmpty ? entry.description : entry.identifier;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Windows Boot Entry?'),
+        content: Text(entry.isPreserveRecovery
+            ? 'Are you sure you want to remove recovery boot entry "$desc" (${entry.identifier}) from Windows BCD?'
+            : 'Remove non-Preserve boot entry "$desc" (${entry.identifier}) from Windows BCD?\nRemoving an OS boot entry may prevent booting that entry.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('No')),
+          ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Yes, Remove')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
     setState(() {
       _busy = true;
       _result = null;
@@ -327,6 +327,9 @@ class _StoragePathManagementDialogState
       'moveFiles': _moveFilesOnMigrate,
     });
     if (mounted) {
+      if (res.success) {
+        widget.controller.setDefaultDestination(newDir, toast: false);
+      }
       setState(() {
         _busy = false;
         _result = res;
@@ -348,6 +351,9 @@ class _StoragePathManagementDialogState
       'newDest': newDir,
     });
     if (mounted) {
+      if (res.success) {
+        widget.controller.refreshActivityAndProfiles();
+      }
       setState(() {
         _busy = false;
         _result = res;
@@ -640,6 +646,15 @@ class _WipeDriveDialogState extends State<WipeDriveDialog> {
 
   Future<void> _execute() async {
     if (_mode == 0) {
+      if (_selectedDrive.isEmpty) {
+        setState(() {
+          _result = const ToolActionResultData(
+            success: false,
+            summary: 'No drive selected for free-space wipe.',
+          );
+        });
+        return;
+      }
       final started =
           widget.controller.startWipeFreeSpace(_selectedDrive, _passes);
       if (started) {
@@ -1064,6 +1079,19 @@ class _RebuildMbrDialogState extends State<RebuildMbrDialog> {
   }
 
   Future<void> _repairMbr() async {
+    final pal = widget.controller.palette;
+    final ok = await showConfirmYesNoDialog(
+      context,
+      pal: pal,
+      title: 'Rebuild MBR / Repair Boot Sector?',
+      message:
+          'This will rewrite boot sector code on Disk $_selectedDisk'
+          '${_selectedPartitionDrive.isNotEmpty ? " (Partition $_selectedPartitionDrive)" : ""}. '
+          'A safety backup of Sector 0 will be saved to your vault first.\n\nProceed?',
+      yesLabel: 'Yes, Repair',
+      noLabel: 'No',
+    );
+    if (!ok || !mounted) return;
     setState(() {
       _busy = true;
       _result = null;

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../l10n/localization.dart';
+import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import '../modals/help_legal_modals.dart';
@@ -54,11 +55,65 @@ class _SettingsViewState extends State<SettingsView> {
             subtitle: l10n.tr('SETTINGS_SUBTITLE'),
             accentColor: pal.accent,
             pal: pal,
-            trailing: StatusDotBadge(
-              text: 'Auto-Saved',
-              bgColor: pal.successSoft,
-              dotColor: pal.success,
-              textColor: pal.success,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                StatusDotBadge(
+                  text: l10n.tr('SETTINGS_AUTO_SAVED'),
+                  bgColor: pal.successSoft,
+                  dotColor: pal.success,
+                  textColor: pal.success,
+                ),
+                const SizedBox(width: 10),
+                ElevatedButton.icon(
+                  style: primaryBtnStyle(pal),
+                  onPressed: () {
+                    ctrl.applyRecommendedSettings();
+                    _destCtrl.text =
+                        ctrl.settings.defaultDestinationDirectory;
+                  },
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                  label: Text(l10n.tr('SETTINGS_APPLY_REC')),
+                ),
+              ],
+            ),
+          ),
+
+          // Recommended Defaults Banner (1-click easy setup)
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: pal.accentSoft,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: pal.accent.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 18, color: pal.accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.tr('SETTINGS_REC_TITLE'),
+                        style: TextStyle(
+                          color: pal.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        l10n.tr('SETTINGS_REC_SUB'),
+                        style:
+                            TextStyle(color: pal.textSecondary, fontSize: 11.8),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
 
@@ -79,7 +134,7 @@ class _SettingsViewState extends State<SettingsView> {
                     index: 0,
                     selected: _selectedSection == 0,
                     icon: Icons.folder_rounded,
-                    label: 'Storage & Shell Integration',
+                    label: l10n.tr('SETTINGS_SEG_STORAGE'),
                     pal: pal,
                     onTap: () => setState(() => _selectedSection = 0),
                   ),
@@ -88,7 +143,7 @@ class _SettingsViewState extends State<SettingsView> {
                     index: 1,
                     selected: _selectedSection == 1,
                     icon: Icons.palette_rounded,
-                    label: 'Appearance & Themes',
+                    label: l10n.tr('SETTINGS_SEG_APPEARANCE'),
                     pal: pal,
                     onTap: () => setState(() => _selectedSection = 1),
                   ),
@@ -97,7 +152,7 @@ class _SettingsViewState extends State<SettingsView> {
                     index: 2,
                     selected: _selectedSection == 2,
                     icon: Icons.tune_rounded,
-                    label: 'Language & Performance',
+                    label: l10n.tr('SETTINGS_SEG_LANG_PERF'),
                     pal: pal,
                     onTap: () => setState(() => _selectedSection = 2),
                   ),
@@ -106,7 +161,7 @@ class _SettingsViewState extends State<SettingsView> {
                     index: 3,
                     selected: _selectedSection == 3,
                     icon: Icons.support_agent_rounded,
-                    label: 'Support, Updates & Diagnostics',
+                    label: l10n.tr('SETTINGS_SEG_SUPPORT'),
                     pal: pal,
                     onTap: () => setState(() => _selectedSection = 3),
                   ),
@@ -178,7 +233,7 @@ class _SettingsViewState extends State<SettingsView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                l10n.tr('SETTINGS_DEFAULT_DEST'),
+                '${l10n.tr('SETTINGS_DEFAULT_DEST')}  (Default: C:\\PreserveData_Backups)',
                 style: TextStyle(
                     color: pal.textSecondary,
                     fontSize: 12.5,
@@ -218,6 +273,19 @@ class _SettingsViewState extends State<SettingsView> {
                       icon: const Icon(Icons.drive_folder_upload_rounded,
                           size: 16),
                       label: Text(l10n.tr('WIZ_BROWSE')),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 38,
+                    child: OutlinedButton(
+                      style: secondaryBtnStyle(pal),
+                      onPressed: () {
+                        const defPath = r'C:\PreserveData_Backups';
+                        _destCtrl.text = defPath;
+                        ctrl.setDefaultDestination(defPath, toast: true);
+                      },
+                      child: Text(l10n.tr('BTN_DEFAULT')),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -521,7 +589,7 @@ class _SettingsViewState extends State<SettingsView> {
                       DropdownMenuItem(
                           value: 0,
                           child: Text(
-                              'Auto (${ctrl.systemInfo.hwCores} Hardware Threads)')),
+                              'Auto (${ctrl.systemInfo.hwCores} Threads) [Recommended, Default]')),
                       const DropdownMenuItem(
                           value: 2, child: Text('2 Worker Threads (Quiet)')),
                       const DropdownMenuItem(
@@ -562,7 +630,9 @@ class _SettingsViewState extends State<SettingsView> {
                       DropdownMenuItem(
                           value: 1, child: Text('Fast (XPRESS Huffman)')),
                       DropdownMenuItem(
-                          value: 2, child: Text('Standard (Balanced DEFLATE)')),
+                          value: 2,
+                          child: Text(
+                              'Standard (DEFLATE) [Recommended, Default]')),
                       DropdownMenuItem(
                           value: 3, child: Text('Maximum (Fast LZMA-V5)')),
                       DropdownMenuItem(
@@ -581,7 +651,8 @@ class _SettingsViewState extends State<SettingsView> {
                 pal: pal,
                 icon: Icons.verified_rounded,
                 iconColor: pal.success,
-                title: 'Verify SHA-256 Checksums automatically after restore',
+                title:
+                    'Verify SHA-256 Checksums after restore (Recommended, Default)',
                 subtitle:
                     'Compares every restored file byte-for-byte against its catalog manifest hash.',
                 trailing: Switch(
@@ -596,7 +667,7 @@ class _SettingsViewState extends State<SettingsView> {
                 pal: pal,
                 icon: Icons.notifications_active_rounded,
                 iconColor: pal.warning,
-                title: 'Enable Sound and Notification alerts',
+                title: 'Enable Sound and Notification alerts (Default)',
                 subtitle:
                     'Play completion cues and toast banners when backups or restores finish.',
                 trailing: Switch(
@@ -606,6 +677,87 @@ class _SettingsViewState extends State<SettingsView> {
                   onChanged: (v) => ctrl.updatePerformanceSettings(sound: v),
                 ),
                 isLast: true,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SettingsCard(
+          pal: pal,
+          icon: Icons.rocket_launch_rounded,
+          iconColor: pal.accent,
+          title: l10n.tr('SETTINGS_DAEMON_TITLE'),
+          subtitle: ctrl.daemonStatus.running
+              ? 'PID ${ctrl.daemonStatus.pid}  •  RAM ${formatBytes(ctrl.daemonStatus.workingSetBytes)}  •  Uptime ${(ctrl.daemonStatus.uptimeMs / 1000).floor()}s  •  Warm cache ready'
+              : 'Keeps only the lightweight native C++ engine (~3–6 MB) running so the app opens instantaneously.',
+          trailing: PillBadge(
+            text: ctrl.daemonStatus.running ? 'RUNNING' : 'STOPPED',
+            bgColor: ctrl.daemonStatus.running
+                ? pal.successSoft
+                : pal.cardElevated,
+            textColor: ctrl.daemonStatus.running
+                ? pal.success
+                : pal.textSecondary,
+          ),
+          child: Column(
+            children: [
+              _SettingsRow(
+                pal: pal,
+                icon: Icons.bolt_rounded,
+                iconColor: pal.accent,
+                title: l10n.tr('SETTINGS_DAEMON_RUN'),
+                subtitle:
+                    'When you close the UI, only PreserveDataEngine.exe stays alive so schedules keep running and the next launch hydrates instantly.',
+                trailing: Switch(
+                  value: ctrl.settings.runEngineInBackground,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: pal.accentBtn,
+                  onChanged: (v) => ctrl.updatePerformanceSettings(
+                    runEngineInBackground: v,
+                  ),
+                ),
+              ),
+              _SettingsRow(
+                pal: pal,
+                icon: Icons.power_settings_new_rounded,
+                iconColor: pal.brandTeal,
+                title: l10n.tr('SETTINGS_DAEMON_AUTOSTART'),
+                subtitle:
+                    'Registers PreserveDataEngine.exe under your user Run key (HKCU) with no UAC prompt on boot.',
+                trailing: Switch(
+                  value: ctrl.daemonStatus.autostartEnabled,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: pal.accentBtn,
+                  onChanged: ctrl.setDaemonAutostart,
+                ),
+                isLast: true,
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!ctrl.daemonStatus.running)
+                    ElevatedButton.icon(
+                      style: primaryBtnStyle(pal),
+                      onPressed: ctrl.startBackgroundEngine,
+                      icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                      label: Text(l10n.tr('SETTINGS_DAEMON_START')),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      style: secondaryBtnStyle(pal),
+                      onPressed: ctrl.stopBackgroundEngine,
+                      icon: const Icon(Icons.stop_rounded, size: 16),
+                      label: Text(l10n.tr('SETTINGS_DAEMON_STOP')),
+                    ),
+                  OutlinedButton.icon(
+                    style: secondaryBtnStyle(pal),
+                    onPressed: ctrl.refreshDaemonStatus,
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: Text(l10n.tr('SETTINGS_DAEMON_REFRESH')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -650,18 +802,29 @@ class _SettingsViewState extends State<SettingsView> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<int>(
                         initialValue: ctrl.settings.updateChannel.clamp(0, 2),
+                        isExpanded: true,
                         dropdownColor: pal.popupBg,
                         style:
                             TextStyle(color: pal.textPrimary, fontSize: 13),
                         items: const [
                           DropdownMenuItem(
                               value: 0,
-                              child: Text('Enterprise Stable Channel')),
+                              child: Text(
+                                'Stable Channel (Recommended, Default)',
+                                overflow: TextOverflow.ellipsis,
+                              )),
                           DropdownMenuItem(
-                              value: 1, child: Text('Fast Ring Beta Channel')),
+                              value: 1,
+                              child: Text(
+                                'Fast Ring Beta Channel',
+                                overflow: TextOverflow.ellipsis,
+                              )),
                           DropdownMenuItem(
                               value: 2,
-                              child: Text('Long-Term Support (LTS)')),
+                              child: Text(
+                                'Long-Term Support (LTS)',
+                                overflow: TextOverflow.ellipsis,
+                              )),
                         ],
                         onChanged: (v) {
                           if (v != null) {
@@ -674,7 +837,7 @@ class _SettingsViewState extends State<SettingsView> {
                         children: [
                           Expanded(
                             child: Text(
-                              'Auto-check updates on startup',
+                              'Auto-check updates on startup (Recommended, Default)',
                               style: TextStyle(
                                   color: pal.textPrimary, fontSize: 13),
                             ),
@@ -852,16 +1015,30 @@ class _SettingsViewState extends State<SettingsView> {
         const SizedBox(height: 16),
         _SettingsCard(
           pal: pal,
-          icon: Icons.tune_rounded,
+          icon: Icons.cloud_sync_rounded,
           iconColor: pal.accent,
-          title: 'External Configuration & Links (ExtData)',
-          subtitle: ctrl.extData.loadedFromPath.isNotEmpty
-              ? 'Active config: ${ctrl.extData.loadedFromPath}'
-              : 'All links, contact details, version strings, and installer URLs are loaded dynamically from ExtData.json.',
+          title: 'App Info, Help & Terms (Direct from GitHub)',
+          subtitle: ctrl.appInfoLastSync.isNotEmpty
+              ? '${ctrl.appInfoStatusNote}  •  Synced ${ctrl.appInfoLastSync}'
+              : 'Fetched directly from github.com/mohit0129/Preserve-Data-Studio (no local app_info files needed).',
           trailing: PillBadge(
-            text: 'EXTDATA',
-            bgColor: pal.accentSoft,
-            textColor: pal.accent,
+            text: ctrl.isSyncingAppInfo
+                ? 'SYNCING'
+                : (ctrl.appInfoIsLive
+                    ? 'LIVE'
+                    : (ctrl.appInfoIsRepoPrivate
+                        ? 'PRIVATE / 404'
+                        : (ctrl.appInfoIsOffline ? 'OFFLINE' : 'GITHUB'))),
+            bgColor: ctrl.appInfoIsLive
+                ? pal.successSoft
+                : (ctrl.appInfoIsRepoPrivate
+                    ? pal.warningSoft
+                    : (ctrl.appInfoIsOffline ? pal.dangerSoft : pal.accentSoft)),
+            textColor: ctrl.appInfoIsLive
+                ? pal.success
+                : (ctrl.appInfoIsRepoPrivate
+                    ? pal.warning
+                    : (ctrl.appInfoIsOffline ? pal.danger : pal.accent)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -903,14 +1080,16 @@ class _SettingsViewState extends State<SettingsView> {
                   OutlinedButton.icon(
                     style: secondaryBtnStyle(pal),
                     onPressed: ctrl.openExtDataFile,
-                    icon: const Icon(Icons.edit_document, size: 16),
-                    label: const Text('Open ExtData.json'),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                    label: const Text('View on GitHub'),
                   ),
                   ElevatedButton.icon(
                     style: primaryBtnStyle(pal),
-                    onPressed: ctrl.reloadExtData,
+                    onPressed: ctrl.isSyncingAppInfo ? null : ctrl.reloadExtData,
                     icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: const Text('Reload ExtData'),
+                    label: Text(ctrl.isSyncingAppInfo
+                        ? 'Syncing...'
+                        : 'Sync from GitHub'),
                   ),
                   OutlinedButton.icon(
                     style: secondaryBtnStyle(pal),

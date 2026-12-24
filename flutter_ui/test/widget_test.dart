@@ -135,8 +135,15 @@ void main() {
     expect(formatBytes(1024 * 1024 * 5), '5.00 MB');
   });
 
-  test('Localization translates and falls back to English', () {
+  test('Localization translates and puts Hindi in 2nd place', () {
+    expect(Localization.supportedLanguages[0].code, 'en');
+    expect(Localization.supportedLanguages[1].code, 'hi');
     final l10n = Localization.instance;
+    l10n.setLanguage('hi');
+    expect(l10n.tr('TAB_DASHBOARD'), 'डैशबोर्ड');
+    expect(l10n.tr('DASH_TITLE'), 'सिस्टम अवलोकन');
+    expect(l10n.tr('TOOL_emergencyDisk_T'), 'इमरजेंसी डिस्क');
+    expect(l10n.tr('SETTINGS_APPLY_REC'), 'अनुशंसित सेटिंग लागू करें');
     l10n.setLanguage('es');
     expect(l10n.tr('TAB_DASHBOARD'), 'Panel');
     expect(l10n.tr('WIZ_SAVE_PROFILE'), 'Save as Automated Profile');
@@ -206,27 +213,57 @@ void main() {
     }
   });
 
-  testWidgets('Restore Studio shows password input before manifest loads',
+  testWidgets(
+      'Restore Studio shows password only for encrypted archives and keeps readonly original destination',
       (WidgetTester tester) async {
     final ctrl = _TestAppController();
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
+    // 1. Unencrypted / before detection -> password field hidden
     await tester.pumpWidget(
       MaterialApp(
         theme: ctrl.palette.toMaterialTheme(),
         home: Scaffold(body: RestoreStudioView(controller: ctrl)),
       ),
     );
+    expect(find.byKey(const Key('restore_password_field')), findsNothing);
 
+    // 2. Encrypted archive detected -> password field appears
+    ctrl.restoreArchiveIsEncrypted = true;
+    ctrl.loadedRestoreManifest = BackupManifestData(
+      backupId: 'PD_ENC_1',
+      profileName: 'Encrypted Test',
+      timestampIso: '2026-12-23T12:00:00Z',
+      isEncrypted: true,
+      totalOriginalBytes: 1024,
+      totalCompressedBytes: 512,
+      fileCount: 1,
+      sourceRoots: const [r'C:\Users\Demo\Docs'],
+      rootNode: FileTreeNode(name: 'Root', relativePath: '', isFolder: true),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: RestoreStudioView(controller: ctrl)),
+      ),
+    );
     final passField = find.byKey(const Key('restore_password_field'));
     expect(passField, findsOneWidget);
     await tester.enterText(passField, 'Secret#2026');
     expect(ctrl.restorePassword, 'Secret#2026');
+
+    // 3. Checking Restore to original file locations keeps destination readonly & hides Browse
+    expect(find.byKey(const Key('restore_dest_browse_btn')), findsOneWidget);
+    await tester.tap(find.text('Restore to original file locations'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('restore_dest_browse_btn')), findsNothing);
+    expect(find.text(r'C:\Users\Demo\Docs'), findsOneWidget);
   });
 
-  testWidgets('Health Check view exposes password field for encrypted archives',
+  testWidgets(
+      'Health Check view shows password field only for encrypted archives',
       (WidgetTester tester) async {
     final ctrl = _TestAppController();
     tester.view.physicalSize = const Size(1400, 900);
@@ -239,14 +276,34 @@ void main() {
         home: Scaffold(body: HealthCheckView(controller: ctrl)),
       ),
     );
+    expect(find.byKey(const Key('health_password_field')), findsNothing);
 
+    ctrl.healthArchiveIsEncrypted = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: HealthCheckView(controller: ctrl)),
+      ),
+    );
     final passField = find.byKey(const Key('health_password_field'));
     expect(passField, findsOneWidget);
     await tester.enterText(passField, 'HealthPass!99');
     expect(ctrl.healthPassword, 'HealthPass!99');
+
+    // Loader card displays in the empty space while scanning
+    ctrl.isCheckingHealth = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: HealthCheckView(controller: ctrl)),
+      ),
+    );
+    expect(find.byKey(const Key('health_check_loading_state')), findsOneWidget);
+    expect(find.text('Checking Archive Health & Integrity...'), findsOneWidget);
   });
 
-  testWidgets('Profile editor exposes backup mode, compression level, and encryption',
+  testWidgets(
+      'ProfilesView removes create button, edits in-place, and confirms delete',
       (WidgetTester tester) async {
     final ctrl = _TestAppController();
     final prof = BackupProfileData(
@@ -255,6 +312,7 @@ void main() {
       backupType: 0,
       backupTypeLabel: 'Full',
       compressionLevel: 2,
+      sourcePaths: const [r'C:\Docs'],
     );
     ctrl.profiles = [prof];
 
@@ -269,6 +327,7 @@ void main() {
       ),
     );
 
+    expect(find.text('Create New Backup Profile'), findsNothing);
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
 
@@ -281,13 +340,42 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(
         find.byKey(const Key('profile_password_field')), 'VaultPass');
-
     await tester.tap(find.text('Save Profile'));
     await tester.pumpAndSettle();
 
+    expect(ctrl.lastSavedProfile?.id, 'p1');
     expect(ctrl.lastSavedProfile?.enableEncryption, isTrue);
     expect(ctrl.lastSavedProfile?.encryptionPassword, 'VaultPass');
     expect(ctrl.lastSavedProfile?.compressionLevel, 2);
+
+    // Delete asks Yes / No confirmation
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete Backup Profile?'), findsOneWidget);
+    expect(find.text('No'), findsOneWidget);
+    expect(find.text('Yes, Delete'), findsOneWidget);
+    await tester.tap(find.text('No'));
+    await tester.pumpAndSettle();
+    expect(ctrl.profiles.length, 1);
+
+    // Backup Wizard tile 2 still holds creation automation checkbox
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: ctrl,
+            builder: (_, _) => BackupWizardView(controller: ctrl),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backup_mode_chooser_screen')), findsOneWidget);
+    expect(find.byKey(const Key('wizard_automation_checkbox')), findsNothing);
+    await tester.tap(find.byKey(const Key('backup_mode_file')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('wizard_automation_checkbox')), findsOneWidget);
   });
 
   testWidgets(
@@ -367,6 +455,12 @@ void main() {
         ),
       ),
     );
+
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backup_mode_chooser_screen')), findsOneWidget);
+    expect(find.byKey(const Key('estimate_size_time_checkbox')), findsNothing);
+    await tester.tap(find.byKey(const Key('backup_mode_file')));
+    await tester.pumpAndSettle();
 
     // Unchecked by default -> panel must NOT be rendered
     final cbFinder = find.byKey(const Key('estimate_size_time_checkbox'));
@@ -623,7 +717,7 @@ void main() {
     await tester.tap(find.text('Other Tools').first);
     await tester.pumpAndSettle();
     expect(ctrl.activeTab, AppTab.otherTools);
-    expect(find.text('Common Tools'), findsOneWidget);
+    expect(find.byKey(const Key('other_tool_emergencyDisk')), findsOneWidget);
 
     const expectedTools = [
       'Emergency Disk',
@@ -949,17 +1043,25 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const Key('backup_mode_chooser_screen')), findsOneWidget);
     expect(find.text('System Backup'), findsOneWidget);
     expect(find.text('Disk/Partition Backup'), findsOneWidget);
     expect(find.text('File Backup'), findsOneWidget);
+    expect(find.text('START BACKUP NOW'), findsNothing);
+    expect(find.text('1. Select Disks, Folders & Files to Backup'), findsNothing);
 
     await tester.tap(find.byKey(const Key('backup_mode_system')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backup_mode_chooser_screen')), findsNothing);
     expect(
       find.text('1. Currently Running Windows (Auto-Selected)'),
       findsOneWidget,
     );
     expect(ctrl.diskRoots.first.isSelected, isTrue);
+
+    await tester.tap(find.byKey(const Key('backup_wizard_back_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backup_mode_chooser_screen')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('backup_mode_disk')));
     await tester.pumpAndSettle();
@@ -968,6 +1070,8 @@ void main() {
       findsOneWidget,
     );
 
+    await tester.tap(find.byKey(const Key('backup_wizard_back_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('backup_mode_file')));
     await tester.pumpAndSettle();
     expect(
@@ -1042,5 +1146,156 @@ void main() {
     expect(find.text('7 snapshots'), findsOneWidget);
     expect(find.text('2026-12-23'), findsOneWidget);
     expect(find.text('No Activity Recorded Yet'), findsOneWidget);
+  });
+
+  test('BackupProfileData preserves excludePatterns through JSON roundtrip', () {
+    final p = BackupProfileData.fromJson({
+      'id': 'PROF_EX1',
+      'name': 'Dev Backup',
+      'sourcePaths': [r'C:\src'],
+      'destinationDirectory': r'D:\Vault',
+      'excludePatterns': ['*.tmp', '.git', 'node_modules'],
+      'scheduleEnabled': true,
+      'scheduleIntervalMinutes': 30,
+    });
+    expect(p.excludePatterns, ['*.tmp', '.git', 'node_modules']);
+    final back = BackupProfileData.fromJson(p.toJson());
+    expect(back.excludePatterns, ['*.tmp', '.git', 'node_modules']);
+    expect(back.scheduleIntervalMinutes, 30);
+  });
+
+  testWidgets(
+      'RestoreStudio shows Target Partition dropdown for single-partition PDSYS01 restore',
+      (WidgetTester tester) async {
+    final ctrl = _TestAppController();
+    ctrl.connectedDrives = const [
+      StorageDeviceInfo(
+        rootPath: r'C:\',
+        driveLetter: 'C:',
+        volumeLabel: 'Windows',
+        fileSystem: 'NTFS',
+        categoryLabel: 'Windows System Disk',
+        totalBytes: 256 * 1024 * 1024 * 1024,
+        freeBytes: 120 * 1024 * 1024 * 1024,
+        usedBytes: 136 * 1024 * 1024 * 1024,
+        usedPercent: 0.53,
+        isReady: true,
+        isExternal: false,
+        isSystemDrive: true,
+      ),
+      StorageDeviceInfo(
+        rootPath: r'D:\',
+        driveLetter: 'D:',
+        volumeLabel: 'Data',
+        fileSystem: 'NTFS',
+        categoryLabel: 'Internal Volume',
+        totalBytes: 512 * 1024 * 1024 * 1024,
+        freeBytes: 400 * 1024 * 1024 * 1024,
+        usedBytes: 112 * 1024 * 1024 * 1024,
+        usedPercent: 0.22,
+        isReady: true,
+        isExternal: false,
+        isSystemDrive: false,
+      ),
+    ];
+    ctrl.systemDisks = const [
+      SystemDiskData(
+        diskNumber: 0,
+        friendlyName: 'NVMe SSD',
+        partitionStyle: 'GPT',
+        sizeBytes: 256 * 1024 * 1024 * 1024,
+        sectorSize: 512,
+        isBootDisk: true,
+        isSystemDisk: true,
+        partitions: [],
+      ),
+    ];
+    ctrl.loadedSystemImageManifest = SystemImageManifestData.fromJson({
+      'success': true,
+      'isSystemImage': true,
+      'backupMode': 'system',
+      'osCaption': 'Windows 11',
+      'sourceDiskStyle': 'GPT',
+      'blockCount': 10,
+      'totalRawBytes': 10485760,
+      'totalStoredBytes': 4194304,
+      'partitions': [
+        {
+          'diskNumber': 0,
+          'partitionNumber': 3,
+          'driveLetter': 'C:',
+          'role': 'OS',
+          'fileSystem': 'NTFS',
+          'sizeBytes': 10485760,
+          'isBoot': true,
+          'isSystem': true,
+        },
+      ],
+    });
+
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: RestoreStudioView(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('restore_target_partition_dropdown')),
+        findsNothing);
+    expect(find.text('RESTORE FULL SYSTEM IMAGE'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Part 3:'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('restore_target_partition_dropdown')),
+        findsOneWidget);
+    expect(find.text('RESTORE SELECTED PARTITION'), findsOneWidget);
+  });
+
+  testWidgets('RebuildMbrDialog asks confirmation before repairing MBR',
+      (WidgetTester tester) async {
+    final ctrl = _TestAppController();
+    ctrl.connectedDrives = const [
+      StorageDeviceInfo(
+        rootPath: r'C:\',
+        driveLetter: 'C:',
+        volumeLabel: 'Windows',
+        fileSystem: 'NTFS',
+        categoryLabel: 'Windows System Disk',
+        totalBytes: 256 * 1024 * 1024 * 1024,
+        freeBytes: 120 * 1024 * 1024 * 1024,
+        usedBytes: 136 * 1024 * 1024 * 1024,
+        usedPercent: 0.53,
+        isReady: true,
+        isExternal: false,
+        isSystemDrive: true,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: RebuildMbrDialog(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final repairBtn = find.text('Rebuild MBR (UAC)');
+    expect(repairBtn, findsOneWidget);
+    await tester.ensureVisible(repairBtn);
+    await tester.tap(repairBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Rebuild MBR / Repair Boot Sector?'), findsOneWidget);
+    await tester.tap(find.text('No'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rebuild MBR / Repair Boot Sector?'), findsNothing);
   });
 }

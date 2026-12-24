@@ -49,6 +49,12 @@ typedef _IntStrIntDart = int Function(Pointer<Uint8> a, int b);
 typedef _IntStrStrNative = Int32 Function(Pointer<Uint8> a, Pointer<Uint8> b);
 typedef _IntStrStrDart = int Function(Pointer<Uint8> a, Pointer<Uint8> b);
 
+typedef _StrStrIntNative = Pointer<Uint8> Function(Pointer<Uint8> a, Int32 b);
+typedef _StrStrIntDart = Pointer<Uint8> Function(Pointer<Uint8> a, int b);
+
+typedef _IntIntStrNative = Int32 Function(Int32 a, Pointer<Uint8> b);
+typedef _IntIntStrDart = int Function(int a, Pointer<Uint8> b);
+
 typedef _FolderDlgNative = Pointer<Uint8> Function(
     IntPtr hwnd, Pointer<Uint8> title);
 typedef _FolderDlgDart = Pointer<Uint8> Function(int hwnd, Pointer<Uint8> title);
@@ -179,6 +185,11 @@ class EngineBridge {
   late final _StrVoidDart _sysImgProgressJson;
   late final _VoidVoidDart _sysImgCancel;
   late final _VoidVoidDart _sysImgReset;
+  late final _StrStrIntDart _daemonRequestJson;
+  late final _IntStrDart _daemonStart;
+  late final _IntVoidDart _daemonStop;
+  late final _IntVoidDart _daemonGetAutostart;
+  late final _IntIntStrDart _daemonSetAutostart;
 
   EngineBridge._() {
     _lib = _openEngineLibrary();
@@ -324,6 +335,16 @@ class EngineBridge {
         .lookupFunction<_VoidVoidNative, _VoidVoidDart>('pds_sysimg_cancel');
     _sysImgReset = _lib
         .lookupFunction<_VoidVoidNative, _VoidVoidDart>('pds_sysimg_reset');
+    _daemonRequestJson = _lib
+        .lookupFunction<_StrStrIntNative, _StrStrIntDart>('pds_daemon_request_json');
+    _daemonStart = _lib
+        .lookupFunction<_IntStrNative, _IntStrDart>('pds_daemon_start');
+    _daemonStop = _lib
+        .lookupFunction<_IntVoidNative, _IntVoidDart>('pds_daemon_stop');
+    _daemonGetAutostart = _lib
+        .lookupFunction<_IntVoidNative, _IntVoidDart>('pds_daemon_get_autostart');
+    _daemonSetAutostart = _lib
+        .lookupFunction<_IntIntStrNative, _IntIntStrDart>('pds_daemon_set_autostart');
   }
 
   Pointer<Uint8> _toNativeUtf8(String value) {
@@ -608,7 +629,7 @@ class EngineBridge {
   void resetTaskProgress(bool isBackup) =>
       _resetTaskProgress(isBackup ? 1 : 0);
 
-  Future<({bool success, BackupManifestData? manifest, String error})>
+  Future<({bool success, bool isEncrypted, BackupManifestData? manifest, String error})>
       readManifestAsync(String archivePath, {String password = ''}) async {
     return Isolate.run(() {
       final bridge = EngineBridge.instance;
@@ -622,15 +643,18 @@ class EngineBridge {
         );
         final map = jsonDecode(raw) as Map<String, dynamic>;
         final ok = map['success'] as bool? ?? false;
+        final isEnc = map['isEncrypted'] as bool? ?? false;
         if (!ok) {
           return (
             success: false,
+            isEncrypted: isEnc,
             manifest: null,
             error: map['error'] as String? ?? 'Failed to read manifest.',
           );
         }
         return (
           success: true,
+          isEncrypted: isEnc,
           manifest: BackupManifestData.fromJson(
               map['manifest'] as Map<String, dynamic>),
           error: '',
@@ -1006,6 +1030,44 @@ class EngineBridge {
 
   void cancelSystemImageJob() => _sysImgCancel();
   void resetSystemImageProgress() => _sysImgReset();
+
+  Map<String, dynamic> daemonRequest(Map<String, dynamic> req,
+      {int timeoutMs = 150}) {
+    final p = _toNativeUtf8(jsonEncode(req));
+    try {
+      final raw = _consumeNativeString(_daemonRequestJson(p, timeoutMs));
+      if (raw.isEmpty) return const <String, dynamic>{'ok': false};
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic>
+          ? decoded
+          : const <String, dynamic>{'ok': false};
+    } catch (_) {
+      return const <String, dynamic>{'ok': false};
+    } finally {
+      _free(p.cast());
+    }
+  }
+
+  bool startDaemon(String exeDir) {
+    final p = _toNativeUtf8(exeDir);
+    try {
+      return _daemonStart(p) != 0;
+    } finally {
+      _free(p.cast());
+    }
+  }
+
+  bool stopDaemon() => _daemonStop() != 0;
+  bool getDaemonAutostart() => _daemonGetAutostart() != 0;
+
+  bool setDaemonAutostart(bool enabled, String exeDir) {
+    final p = _toNativeUtf8(exeDir);
+    try {
+      return _daemonSetAutostart(enabled ? 1 : 0, p) != 0;
+    } finally {
+      _free(p.cast());
+    }
+  }
 }
 
 class WindowService {

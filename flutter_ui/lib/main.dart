@@ -105,14 +105,14 @@ class _MainShell extends StatelessWidget {
       backgroundColor: pal.windowBg,
       body: Stack(
         children: [
-          Column(
+          Row(
             children: [
-              TopAppBarWidget(controller: controller),
-              TaskProgressStrip(controller: controller),
+              SidebarWidget(controller: controller),
               Expanded(
-                child: Row(
+                child: Column(
                   children: [
-                    SidebarWidget(controller: controller),
+                    TopAppBarWidget(controller: controller),
+                    TaskProgressStrip(controller: controller),
                     Expanded(
                       child: ColoredBox(
                         color: pal.contentBg,

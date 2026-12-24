@@ -1,10 +1,13 @@
 #pragma once
 
-#include <string>
+#include <algorithm>
 #include <filesystem>
-#include <mutex>
 #include <fstream>
-#include <sstream>
+#include <mutex>
+#include <string>
+
+#include "../../third_party/json/json.hpp"
+#include "AtomicFile.hpp"
 
 namespace PreserveData {
 
@@ -19,16 +22,25 @@ public:
         std::string defaultDestinationDirectory = "C:\\PreserveData_Backups";
         std::string defaultArchiveOpenDirectory = "";
         int themeId = 0; // 0 = Obsidian Dark, 1 = Modern Light, 2 = Midnight Cyber
-        std::string languageCode = "en"; // en, es, fr, de, ja, zh, hi
-        int defaultCompressionLevel = 4; // 0=Store, 1=Fast, 2=Standard, 3=Maximum, 4=Ultra-Max LZMA2 9e
+        std::string languageCode = "en"; // en, hi, es, fr, de, ja, zh
+        int defaultCompressionLevel = 2; // 0=Store, 1=Fast, 2=Standard (Recommended, Default), 3=Maximum, 4=Extreme LZMA2
         int threadPoolCores = 0; // 0 = Auto (Hardware concurrency)
         bool verifyChecksumsAfterRestore = true;
         bool enableSoundNotifications = true;
         bool autoRegisterShellAssociation = true;
         bool autoCheckUpdatesOnStartup = true;
+        bool runEngineInBackground = true;
         int updateChannel = 0; // 0 = Enterprise Stable, 1 = Fast Ring Beta, 2 = Long-Term Support (LTS)
         std::string lastUpdateCheckIso = "";
     };
+
+    static void ClampSettings(SettingsData& d) {
+        d.themeId = (std::max)(0, (std::min)(2, d.themeId));
+        d.defaultCompressionLevel = (std::max)(0, (std::min)(4, d.defaultCompressionLevel));
+        d.threadPoolCores = (std::max)(0, (std::min)(256, d.threadPoolCores));
+        d.updateChannel = (std::max)(0, (std::min)(2, d.updateChannel));
+        if (d.languageCode.empty()) d.languageCode = "en";
+    }
 
     void Load() {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -37,61 +49,26 @@ public:
 
         std::error_code ec;
         if (!std::filesystem::exists(configPath, ec)) {
-            // Save defaults
             SaveInternal();
             return;
         }
 
-        std::ifstream file(configPath);
-        if (!file.is_open()) return;
+        LoadFromPathLocked(configPath);
+    }
 
-        std::string line;
-        while (std::getline(file, line)) {
-            size_t colonPos = line.find(':');
-            if (colonPos == std::string::npos) continue;
+    bool LoadFromFile(const std::filesystem::path& configPath) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return LoadFromPathLocked(configPath);
+    }
 
-            std::string key = Trim(line.substr(0, colonPos));
-            std::string val = Trim(line.substr(colonPos + 1));
-            if (!val.empty() && val.back() == ',') val.pop_back();
-
-            // Strip quotes if any
-            if (key.size() >= 2 && key.front() == '"' && key.back() == '"') {
-                key = key.substr(1, key.size() - 2);
-            }
-            if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
-                val = val.substr(1, val.size() - 2);
-            }
-
-            if (key == "defaultDestinationDirectory") {
-                m_data.defaultDestinationDirectory = UnescapeJson(val);
-            } else if (key == "defaultArchiveOpenDirectory") {
-                m_data.defaultArchiveOpenDirectory = UnescapeJson(val);
-            } else if (key == "themeId") {
-                m_data.themeId = std::atoi(val.c_str());
-            } else if (key == "languageCode") {
-                m_data.languageCode = val;
-            } else if (key == "defaultCompressionLevel") {
-                m_data.defaultCompressionLevel = std::atoi(val.c_str());
-            } else if (key == "threadPoolCores") {
-                m_data.threadPoolCores = std::atoi(val.c_str());
-            } else if (key == "verifyChecksumsAfterRestore") {
-                m_data.verifyChecksumsAfterRestore = (val == "true" || val == "1");
-            } else if (key == "enableSoundNotifications") {
-                m_data.enableSoundNotifications = (val == "true" || val == "1");
-            } else if (key == "autoRegisterShellAssociation") {
-                m_data.autoRegisterShellAssociation = (val == "true" || val == "1");
-            } else if (key == "autoCheckUpdatesOnStartup") {
-                m_data.autoCheckUpdatesOnStartup = (val == "true" || val == "1");
-            } else if (key == "updateChannel") {
-                m_data.updateChannel = std::atoi(val.c_str());
-            } else if (key == "lastUpdateCheckIso") {
-                m_data.lastUpdateCheckIso = val;
-            }
-        }
+    bool SaveToFile(const std::filesystem::path& configPath) const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return SaveToPathLocked(configPath);
     }
 
     void Save() {
         std::lock_guard<std::mutex> lock(m_mutex);
+        ClampSettings(m_data);
         SaveInternal();
     }
 
@@ -119,13 +96,23 @@ public:
 
     void SetTheme(int themeId) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_data.themeId = themeId;
+        m_data.themeId = (std::max)(0, (std::min)(2, themeId));
         SaveInternal();
     }
 
     void SetLanguage(const std::string& langCode) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_data.languageCode = langCode;
+        if (!langCode.empty()) {
+            m_data.languageCode = langCode;
+            SaveInternal();
+        }
+    }
+
+    void ApplyRecommendedDefaults() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::string lastCheck = m_data.lastUpdateCheckIso;
+        m_data = SettingsData{};
+        m_data.lastUpdateCheckIso = lastCheck;
         SaveInternal();
     }
 
@@ -143,61 +130,65 @@ private:
         Load();
     }
 
+    bool LoadFromPathLocked(const std::filesystem::path& configPath) {
+        std::ifstream file(configPath, std::ios::binary);
+        if (!file.is_open()) return false;
+
+        nlohmann::json j = nlohmann::json::parse(file, nullptr, false);
+        if (!j.is_object()) return false;
+
+        auto readStr = [&](const char* key, std::string& out) {
+            auto it = j.find(key);
+            if (it != j.end() && it->is_string()) out = it->get<std::string>();
+        };
+        auto readInt = [&](const char* key, int& out) {
+            auto it = j.find(key);
+            if (it != j.end() && it->is_number_integer()) out = it->get<int>();
+        };
+        auto readBool = [&](const char* key, bool& out) {
+            auto it = j.find(key);
+            if (it != j.end() && it->is_boolean()) out = it->get<bool>();
+        };
+
+        readStr("defaultDestinationDirectory", m_data.defaultDestinationDirectory);
+        readStr("defaultArchiveOpenDirectory", m_data.defaultArchiveOpenDirectory);
+        readInt("themeId", m_data.themeId);
+        readStr("languageCode", m_data.languageCode);
+        readInt("defaultCompressionLevel", m_data.defaultCompressionLevel);
+        readInt("threadPoolCores", m_data.threadPoolCores);
+        readBool("verifyChecksumsAfterRestore", m_data.verifyChecksumsAfterRestore);
+        readBool("enableSoundNotifications", m_data.enableSoundNotifications);
+        readBool("autoRegisterShellAssociation", m_data.autoRegisterShellAssociation);
+        readBool("autoCheckUpdatesOnStartup", m_data.autoCheckUpdatesOnStartup);
+        readBool("runEngineInBackground", m_data.runEngineInBackground);
+        readInt("updateChannel", m_data.updateChannel);
+        readStr("lastUpdateCheckIso", m_data.lastUpdateCheckIso);
+
+        ClampSettings(m_data);
+        return true;
+    }
+
+    bool SaveToPathLocked(const std::filesystem::path& configPath) const {
+        nlohmann::json j;
+        j["defaultDestinationDirectory"] = m_data.defaultDestinationDirectory;
+        j["defaultArchiveOpenDirectory"] = m_data.defaultArchiveOpenDirectory;
+        j["themeId"] = m_data.themeId;
+        j["languageCode"] = m_data.languageCode;
+        j["defaultCompressionLevel"] = m_data.defaultCompressionLevel;
+        j["threadPoolCores"] = m_data.threadPoolCores;
+        j["verifyChecksumsAfterRestore"] = m_data.verifyChecksumsAfterRestore;
+        j["enableSoundNotifications"] = m_data.enableSoundNotifications;
+        j["autoRegisterShellAssociation"] = m_data.autoRegisterShellAssociation;
+        j["autoCheckUpdatesOnStartup"] = m_data.autoCheckUpdatesOnStartup;
+        j["runEngineInBackground"] = m_data.runEngineInBackground;
+        j["updateChannel"] = m_data.updateChannel;
+        j["lastUpdateCheckIso"] = m_data.lastUpdateCheckIso;
+        return WriteFileAtomic(configPath, j.dump(2) + "\n");
+    }
+
     void SaveInternal() {
-        std::filesystem::path configDir = GetConfigDir();
-        std::filesystem::path configPath = configDir / "settings.json";
-
-        std::ofstream file(configPath);
-        if (!file.is_open()) return;
-
-        file << "{\n";
-        file << "  \"defaultDestinationDirectory\": \"" << EscapeJson(m_data.defaultDestinationDirectory) << "\",\n";
-        file << "  \"defaultArchiveOpenDirectory\": \"" << EscapeJson(m_data.defaultArchiveOpenDirectory) << "\",\n";
-        file << "  \"themeId\": " << m_data.themeId << ",\n";
-        file << "  \"languageCode\": \"" << m_data.languageCode << "\",\n";
-        file << "  \"defaultCompressionLevel\": " << m_data.defaultCompressionLevel << ",\n";
-        file << "  \"threadPoolCores\": " << m_data.threadPoolCores << ",\n";
-        file << "  \"verifyChecksumsAfterRestore\": " << (m_data.verifyChecksumsAfterRestore ? "true" : "false") << ",\n";
-        file << "  \"enableSoundNotifications\": " << (m_data.enableSoundNotifications ? "true" : "false") << ",\n";
-        file << "  \"autoRegisterShellAssociation\": " << (m_data.autoRegisterShellAssociation ? "true" : "false") << ",\n";
-        file << "  \"autoCheckUpdatesOnStartup\": " << (m_data.autoCheckUpdatesOnStartup ? "true" : "false") << ",\n";
-        file << "  \"updateChannel\": " << m_data.updateChannel << ",\n";
-        file << "  \"lastUpdateCheckIso\": \"" << m_data.lastUpdateCheckIso << "\"\n";
-        file << "}\n";
-    }
-
-    static std::string Trim(const std::string& str) {
-        size_t first = str.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return "";
-        size_t last = str.find_last_not_of(" \t\r\n");
-        return str.substr(first, last - first + 1);
-    }
-
-    static std::string EscapeJson(const std::string& str) {
-        std::ostringstream ss;
-        for (char c : str) {
-            if (c == '\\') ss << "\\\\";
-            else if (c == '"') ss << "\\\"";
-            else ss << c;
-        }
-        return ss.str();
-    }
-
-    static std::string UnescapeJson(const std::string& str) {
-        std::string out;
-        for (size_t i = 0; i < str.size(); ++i) {
-            if (str[i] == '\\' && i + 1 < str.size()) {
-                if (str[i + 1] == '\\') { out += '\\'; i++; }
-                else if (str[i + 1] == '"') { out += '"'; i++; }
-                else if (str[i + 1] == 'n') { out += '\n'; i++; }
-                else if (str[i + 1] == 'r') { out += '\r'; i++; }
-                else if (str[i + 1] == 't') { out += '\t'; i++; }
-                else { out += str[i]; }
-            } else {
-                out += str[i];
-            }
-        }
-        return out;
+        ClampSettings(m_data);
+        SaveToPathLocked(GetConfigDir() / "settings.json");
     }
 
     mutable std::mutex m_mutex;

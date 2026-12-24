@@ -6,23 +6,26 @@
 #include <fstream>
 #include <mutex>
 #include <windows.h>
+#include <winhttp.h>
 #include "../../third_party/json/json.hpp"
+
+#pragma comment(lib, "winhttp.lib")
 
 namespace PreserveData {
 
 struct ExtDataInfo {
     std::string appName = "Preserve Data Studio";
     std::string appDisplayTitle = "Preserve Data Studio Free V1.0.0";
-    std::string appVersion = "v4.5.0 Enterprise";
-    std::string shortVersion = "v4.5.0";
-    std::string buildDate = "2026-08-28";
+    std::string appVersion = "v1.0.0";
+    std::string shortVersion = "v1.0.0";
+    std::string buildDate = "2026-12-23";
     std::string publisher = "Preserve Data Software";
 
     std::string websiteUrl = "https://preservedata.studio";
-    std::string downloadUrl = "https://preservedata.studio/download";
-    std::string releaseNotesUrl = "https://preservedata.studio/releases";
-    std::string documentationUrl = "https://preservedata.studio/docs";
-    std::string githubUrl = "https://github.com/preservedata/preserve-data-studio";
+    std::string downloadUrl = "https://github.com/mohit0129/Preserve-Data-Studio/releases/latest";
+    std::string releaseNotesUrl = "https://github.com/mohit0129/Preserve-Data-Studio/releases";
+    std::string documentationUrl = "https://github.com/mohit0129/Preserve-Data-Studio#readme";
+    std::string githubUrl = "https://github.com/mohit0129/Preserve-Data-Studio";
 
     std::string supportEmail = "support@preservedata.studio";
     std::string supportPhone = "";
@@ -34,11 +37,14 @@ struct ExtDataInfo {
     std::string notInstalledFooterLinkLabel = "Install Software / Download Link";
     std::string copyright = "Copyright (c) 2026 Preserve Data Studio";
 
-    std::string loadedFromPath;
+    std::string loadedFromPath = "built-in defaults";
 };
 
 class ExtData {
 public:
+    static constexpr const char* kGitHubAppInfoBaseUrl =
+        "https://raw.githubusercontent.com/mohit0129/Preserve-Data-Studio/main/app_info/";
+
     static ExtData& Instance() {
         static ExtData inst;
         return inst;
@@ -60,6 +66,129 @@ public:
         std::string out(static_cast<size_t>(len), '\0');
         WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], len, nullptr, nullptr);
         return out;
+    }
+
+    void ResetToDefaults() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_data = ExtDataInfo{};
+    }
+
+    bool LoadFromJsonString(const std::string& jsonText, const std::string& sourceLabel) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return LoadFromJsonStringInternal(jsonText, sourceLabel);
+    }
+
+    // Fetches a UTF-8 text resource over HTTPS (or HTTP) using Windows WinHTTP.
+    // Caps response size at 1 MiB and returns true only on HTTP 200.
+    static bool FetchUrlText(const std::string& url, std::string& outBody, std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+        outBody.clear();
+        std::wstring wideUrl = Utf8ToWide(url);
+        URL_COMPONENTS uc{};
+        uc.dwStructSize = sizeof(uc);
+        uc.dwSchemeLength = static_cast<DWORD>(-1);
+        uc.dwHostNameLength = static_cast<DWORD>(-1);
+        uc.dwUrlPathLength = static_cast<DWORD>(-1);
+        uc.dwExtraInfoLength = static_cast<DWORD>(-1);
+        if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideUrl.size()), 0, &uc)) {
+            if (outError) *outError = "Invalid URL format.";
+            return false;
+        }
+        if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) {
+            if (outError) *outError = "Unsupported URL scheme.";
+            return false;
+        }
+
+        std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+        std::wstring path(uc.lpszUrlPath, uc.dwUrlPathLength);
+        if (uc.dwExtraInfoLength > 0) {
+            path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+        }
+        if (path.empty()) path = L"/";
+
+        HINTERNET hSession = WinHttpOpen(
+            L"PreserveDataStudio/1.0",
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0);
+        if (!hSession) {
+            if (outError) *outError = "Failed to initialize WinHTTP session.";
+            return false;
+        }
+        WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+
+        bool ok = false;
+        HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), uc.nPort, 0);
+        HINTERNET hRequest = nullptr;
+        if (!hConnect) {
+            if (outError) *outError = "Failed to connect to GitHub host.";
+        } else {
+            DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+            hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+            if (!hRequest) {
+                if (outError) *outError = "Failed to open HTTP request.";
+            } else {
+                DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+                WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+                const wchar_t* headers = L"Cache-Control: no-cache\r\n";
+                if (!WinHttpSendRequest(hRequest, headers, static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+                    !WinHttpReceiveResponse(hRequest, nullptr)) {
+                    if (outError) *outError = "Network request failed or timed out.";
+                } else {
+                    DWORD statusCode = 0;
+                    DWORD statusSize = sizeof(statusCode);
+                    if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX) ||
+                        statusCode != 200) {
+                        if (outError) *outError = "HTTP error status " + std::to_string(statusCode) + ".";
+                    } else {
+                        constexpr size_t kMaxBytes = 1024 * 1024;
+                        DWORD avail = 0;
+                        ok = true;
+                        while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                            if (outBody.size() + avail > kMaxBytes) {
+                                if (outError) *outError = "Remote file exceeded 1 MiB safety limit.";
+                                ok = false;
+                                outBody.clear();
+                                break;
+                            }
+                            size_t oldSize = outBody.size();
+                            outBody.resize(oldSize + avail);
+                            DWORD readBytes = 0;
+                            if (!WinHttpReadData(hRequest, outBody.data() + oldSize, avail, &readBytes)) {
+                                if (outError) *outError = "Failed reading response body.";
+                                ok = false;
+                                outBody.clear();
+                                break;
+                            }
+                            outBody.resize(oldSize + readBytes);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hRequest) WinHttpCloseHandle(hRequest);
+        if (hConnect) WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return ok;
+    }
+
+    static bool FetchAppInfoFileFromGitHub(const std::string& fileName, std::string& outBody, std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+        std::string url = std::string(kGitHubAppInfoBaseUrl) + fileName;
+        return FetchUrlText(url, outBody, outError, timeoutMs);
+    }
+
+    bool SyncFromGitHub(std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+        std::string body;
+        if (!FetchAppInfoFileFromGitHub("ExtData.json", body, outError, timeoutMs)) {
+            return false;
+        }
+        bool parsed = LoadFromJsonString(body, "GitHub (main/app_info/ExtData.json)");
+        if (!parsed && outError) {
+            *outError = "Remote ExtData.json could not be parsed.";
+        }
+        return parsed;
     }
 
     void Reload() {
@@ -137,9 +266,13 @@ private:
         }
         std::ifstream f(path, std::ios::binary);
         if (!f.is_open()) return false;
+        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return LoadFromJsonStringInternal(content, WideToUtf8(path.wstring()));
+    }
 
+    bool LoadFromJsonStringInternal(const std::string& jsonText, const std::string& sourceLabel) {
         try {
-            nlohmann::json j = nlohmann::json::parse(f);
+            nlohmann::json j = nlohmann::json::parse(jsonText);
             if (!j.is_object()) return false;
 
             auto takeStr = [&j](const char* key, std::string& dst) {
@@ -177,7 +310,7 @@ private:
             takeStr("notInstalledFooterLinkLabel", m_data.notInstalledFooterLinkLabel);
             takeStr("copyright", m_data.copyright);
 
-            m_data.loadedFromPath = WideToUtf8(path.wstring());
+            m_data.loadedFromPath = sourceLabel;
             return true;
         } catch (...) {
             return false;

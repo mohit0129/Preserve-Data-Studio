@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../l10n/localization.dart';
 import '../models/engine_models.dart';
 import '../services/engine_ffi.dart';
+import '../services/github_app_info.dart';
 import '../services/github_updater.dart';
 import '../theme/app_theme.dart';
 
@@ -27,11 +28,14 @@ class AppController extends ChangeNotifier {
   String wizardProfileName = 'My Backup';
   String wizardDestDir = r'C:\PreserveData_Backups';
   int wizardBackupType = 0;
-  int wizardCompression = 4;
+  int wizardCompression = 2;
   bool wizardEncrypt = false;
   String wizardPassword = '';
   String wizardExcludePattern = '*.tmp, .git, node_modules';
   bool wizardShowEstimate = false;
+  bool wizardEnableAutomation = false;
+  bool wizardScheduleEnabled = true;
+  int wizardScheduleIntervalMinutes = 60;
   bool isEstimatingBackup = false;
   BackupEstimateData? backupEstimate;
   Timer? _estimateTimer;
@@ -47,12 +51,14 @@ class AppController extends ChangeNotifier {
   int restoreConflictPolicy = 0;
   bool restoreVerifyHash = true;
   String restorePassword = '';
+  bool restoreArchiveIsEncrypted = false;
   BackupManifestData? loadedRestoreManifest;
   bool isLoadingManifest = false;
 
   // Health Check state
   String healthArchivePath = '';
   String healthPassword = '';
+  bool healthArchiveIsEncrypted = false;
   HealthReportData? healthReport;
   bool isCheckingHealth = false;
 
@@ -74,6 +80,20 @@ class AppController extends ChangeNotifier {
   UpdateInfoData currentUpdateInfo = const UpdateInfoData();
   bool showUpdateDialogPending = false;
 
+  // GitHub-hosted app_info state (ExtData.json, HELP.md, TERMS_OF_USE.md)
+  bool isSyncingAppInfo = false;
+  bool appInfoIsLive = false;
+  bool appInfoIsOffline = false;
+  bool appInfoIsRepoPrivate = false;
+  String appInfoStatusNote = 'Waiting to sync from GitHub';
+  String appInfoLastSync = '';
+  String remoteHelpMarkdown = '';
+  String remoteTermsMarkdown = '';
+
+  // Background C++ core engine daemon state (PreserveDataEngine.exe)
+  EngineDaemonStatus daemonStatus = const EngineDaemonStatus();
+  Timer? _daemonWarmTimer;
+
   // Active Task Progress state
   bool showProgressModal = false;
   bool isProgressHiddenToStrip = false;
@@ -88,6 +108,13 @@ class AppController extends ChangeNotifier {
   bool toastIsError = false;
   bool toastVisible = false;
   Timer? _toastTimer;
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
 
   AppPalette get palette => AppPalette.forTheme(settings.themeId);
   bool get isEngineBusy =>
@@ -95,6 +122,50 @@ class AppController extends ChangeNotifier {
 
   Future<void> initialize(List<String> args) async {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
+    extData = GitHubAppInfoService.defaultExtData();
+
+    // Fast path: hydrate instantly (< 2 ms) from the warm background C++ engine daemon if running
+    var hydratedFromDaemon = false;
+    final snap = _engine.daemonRequest(const {'cmd': 'get_snapshot'}, timeoutMs: 120);
+    if (snap['ok'] == true) {
+      hydratedFromDaemon = true;
+      if (snap['systemInfo'] is Map<String, dynamic>) {
+        systemInfo = SystemInfo.fromJson(snap['systemInfo'] as Map<String, dynamic>);
+      }
+      if (snap['settings'] is Map<String, dynamic>) {
+        settings = AppSettingsData.fromJson(snap['settings'] as Map<String, dynamic>);
+      }
+      if (snap['drives'] is List) {
+        connectedDrives = (snap['drives'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(StorageDeviceInfo.fromJson)
+            .toList();
+      }
+      if (snap['profiles'] is List) {
+        profiles = (snap['profiles'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(BackupProfileData.fromJson)
+            .toList();
+      }
+      if (snap['activityEvents'] is List) {
+        activityEvents = (snap['activityEvents'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ActivityEventData.fromJson)
+            .toList();
+      }
+      if (snap['backupStats'] is Map<String, dynamic>) {
+        backupStats = BackupStatsData.fromJson(snap['backupStats'] as Map<String, dynamic>);
+      }
+      if (snap['daemon'] is Map<String, dynamic>) {
+        daemonStatus = EngineDaemonStatus.fromJson(
+          snap['daemon'] as Map<String, dynamic>,
+          autostartEnabled: _engine.getDaemonAutostart(),
+        );
+      }
+      // Pause daemon's background scheduler while interactive UI owns scheduling
+      _engine.daemonRequest({'cmd': 'ui_attach', 'pid': pid}, timeoutMs: 120);
+    }
+
     _engine.initialize(workingDir: exeDir);
     _engineInitialized = true;
 
@@ -105,9 +176,15 @@ class AppController extends ChangeNotifier {
       rescanConnectedStorage();
     });
 
-    systemInfo = _engine.getSystemInfo();
-    settings = _engine.getSettings();
-    extData = _engine.getExtData();
+    if (!hydratedFromDaemon) {
+      systemInfo = _engine.getSystemInfo();
+      settings = _engine.getSettings();
+      rescanConnectedStorage();
+      refreshActivityAndProfiles();
+    } else {
+      // Ensure Backup Wizard File Backup tree is populated even on fast daemon hydration
+      _rebuildDiskRoots();
+    }
 
     Localization.instance.setLanguage(settings.languageCode);
     await WindowService.setThemeDark(!palette.isLight);
@@ -117,8 +194,19 @@ class AppController extends ChangeNotifier {
     wizardCompression = settings.defaultCompressionLevel.clamp(0, 4);
     restoreVerifyHash = settings.verifyChecksumsAfterRestore;
 
-    rescanConnectedStorage();
-    refreshActivityAndProfiles();
+    // Ensure background C++ core engine stays warm for instant next startup & background schedules
+    if (settings.runEngineInBackground && !hydratedFromDaemon) {
+      final started = _engine.startDaemon(exeDir);
+      if (started) {
+        _daemonWarmTimer?.cancel();
+        _daemonWarmTimer = Timer(const Duration(milliseconds: 900), () {
+          _engine.daemonRequest({'cmd': 'ui_attach', 'pid': pid}, timeoutMs: 120);
+          refreshDaemonStatus();
+        });
+      }
+    } else if (!hydratedFromDaemon) {
+      refreshDaemonStatus();
+    }
 
     // Start adaptive low-overhead engine polling timer (2.5s idle, 150ms active)
     _scheduleNextPoll(const Duration(milliseconds: 2500));
@@ -156,6 +244,9 @@ class AppController extends ChangeNotifier {
       });
     }
 
+    // Fetch ExtData.json, HELP.md, and TERMS_OF_USE.md directly from GitHub
+    unawaited(syncAppInfoFromGitHub());
+
     // Handle direct .pdi open or --verify from Windows Explorer shell context menu
     final hasVerifyFlag = args.any((a) => a.toLowerCase() == '--verify');
     for (final arg in args) {
@@ -176,13 +267,20 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _pollTimer?.cancel();
     _startupUpdateTimer?.cancel();
+    _daemonWarmTimer?.cancel();
     _sysImgPollTimer?.cancel();
     _toastTimer?.cancel();
     _estimateTimer?.cancel();
     _estimateEpoch++;
     if (_engineInitialized) {
+      if (settings.runEngineInBackground) {
+        _engine.daemonRequest(const {'cmd': 'ui_detach'}, timeoutMs: 150);
+      } else {
+        _engine.stopDaemon();
+      }
       _engine.cancelEstimate();
       _engine.shutdown();
     }
@@ -421,28 +519,36 @@ class AppController extends ChangeNotifier {
         .where((e) => e.isNotEmpty)
         .toList();
 
-    final rep = await _engine.estimateBackupAsync(
-      profileName: wizardProfileName,
-      sourcePaths: sources,
-      destinationDirectory: wizardDestDir,
-      backupType: wizardBackupType,
-      compressionLevel: wizardCompression,
-      excludePatterns: excludes,
-      enableEncryption: wizardEncrypt,
-      threadPoolCores: settings.threadPoolCores,
-    );
+    try {
+      final rep = await _engine.estimateBackupAsync(
+        profileName: wizardProfileName,
+        sourcePaths: sources,
+        destinationDirectory: wizardDestDir,
+        backupType: wizardBackupType,
+        compressionLevel: wizardCompression,
+        excludePatterns: excludes,
+        enableEncryption: wizardEncrypt,
+        threadPoolCores: settings.threadPoolCores,
+      );
 
-    if (!wizardShowEstimate || myEpoch != _estimateEpoch || rep.cancelled) {
-      return;
+      if (!wizardShowEstimate || myEpoch != _estimateEpoch || rep.cancelled) {
+        return;
+      }
+      backupEstimate = rep;
+      isEstimatingBackup = false;
+      notifyListeners();
+    } catch (_) {
+      if (myEpoch == _estimateEpoch) {
+        isEstimatingBackup = false;
+        notifyListeners();
+      }
     }
-    backupEstimate = rep;
-    isEstimatingBackup = false;
-    notifyListeners();
   }
 
   void updatePerformanceSettings({
     bool? verifyHash,
     bool? sound,
+    bool? runEngineInBackground,
     int? defaultCompressionLevel,
     int? threadPoolCores,
   }) {
@@ -452,6 +558,9 @@ class AppController extends ChangeNotifier {
     if (sound != null) {
       settings.enableSoundNotifications = sound;
     }
+    if (runEngineInBackground != null) {
+      settings.runEngineInBackground = runEngineInBackground;
+    }
     if (defaultCompressionLevel != null) {
       settings.defaultCompressionLevel = defaultCompressionLevel.clamp(0, 4);
       wizardCompression = settings.defaultCompressionLevel;
@@ -459,7 +568,92 @@ class AppController extends ChangeNotifier {
     if (threadPoolCores != null) {
       settings.threadPoolCores = threadPoolCores < 0 ? 0 : threadPoolCores;
     }
-    _engine.saveSettings(settings);
+    if (_engineInitialized) {
+      _engine.saveSettings(settings);
+      if (runEngineInBackground == true) {
+        startBackgroundEngine(silent: true);
+      } else if (runEngineInBackground == false) {
+        stopBackgroundEngine(silent: true);
+      } else {
+        notifyDaemonRefreshCache();
+      }
+    }
+    notifyListeners();
+  }
+
+  void refreshDaemonStatus() {
+    if (!_engineInitialized) return;
+    final resp = _engine.daemonRequest(const {'cmd': 'ping'}, timeoutMs: 120);
+    final auto = _engine.getDaemonAutostart();
+    daemonStatus = resp['ok'] == true
+        ? EngineDaemonStatus.fromJson(resp, autostartEnabled: auto)
+        : EngineDaemonStatus(autostartEnabled: auto);
+    notifyListeners();
+  }
+
+  void notifyDaemonRefreshCache({bool rescanDrives = false}) {
+    if (!_engineInitialized || !daemonStatus.running) return;
+    _engine.daemonRequest(
+      {'cmd': 'refresh_cache', 'rescanDrives': rescanDrives},
+      timeoutMs: 180,
+    );
+  }
+
+  void startBackgroundEngine({bool silent = false}) {
+    if (!_engineInitialized) return;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final ok = _engine.startDaemon(exeDir);
+    if (!silent) {
+      showToast(
+        ok
+            ? 'Core C++ background engine started.'
+            : 'PreserveDataEngine.exe not found next to the app.',
+        isError: !ok,
+      );
+    }
+    _daemonWarmTimer?.cancel();
+    _daemonWarmTimer = Timer(const Duration(milliseconds: 650), () {
+      _engine.daemonRequest({'cmd': 'ui_attach', 'pid': pid}, timeoutMs: 120);
+      refreshDaemonStatus();
+    });
+  }
+
+  void stopBackgroundEngine({bool silent = false}) {
+    if (!_engineInitialized) return;
+    final ok = _engine.stopDaemon();
+    daemonStatus = EngineDaemonStatus(
+      autostartEnabled: _engine.getDaemonAutostart(),
+    );
+    if (!silent) {
+      showToast(ok
+          ? 'Core C++ background engine stopped.'
+          : 'Background engine is already stopped.');
+    }
+    notifyListeners();
+  }
+
+  void setDaemonAutostart(bool enabled) {
+    if (!_engineInitialized) return;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final ok = _engine.setDaemonAutostart(enabled, exeDir);
+    daemonStatus = EngineDaemonStatus(
+      running: daemonStatus.running,
+      pid: daemonStatus.pid,
+      uptimeMs: daemonStatus.uptimeMs,
+      workingSetBytes: daemonStatus.workingSetBytes,
+      hwCores: daemonStatus.hwCores,
+      isElevated: daemonStatus.isElevated,
+      uiAttached: daemonStatus.uiAttached,
+      schedulerActive: daemonStatus.schedulerActive,
+      autostartEnabled: ok ? enabled : daemonStatus.autostartEnabled,
+      cacheReady: daemonStatus.cacheReady,
+    );
+    showToast(
+      enabled
+          ? 'Background C++ engine enabled at Windows sign-in.'
+          : 'Removed background C++ engine from Windows sign-in.',
+      isError: !ok,
+    );
     notifyListeners();
   }
 
@@ -479,24 +673,71 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void reloadExtData() {
+  void applyRecommendedSettings({bool toast = true}) {
+    settings.defaultDestinationDirectory = r'C:\PreserveData_Backups';
+    settings.defaultArchiveOpenDirectory = '';
+    settings.defaultCompressionLevel = 2;
+    settings.threadPoolCores = 0;
+    settings.verifyChecksumsAfterRestore = true;
+    settings.enableSoundNotifications = true;
+    settings.autoRegisterShellAssociation = true;
+    settings.autoCheckUpdatesOnStartup = true;
+    settings.runEngineInBackground = true;
+    settings.updateChannel = 0;
+    wizardDestDir = settings.defaultDestinationDirectory;
+    restoreDestDir = settings.defaultDestinationDirectory;
+    wizardCompression = 2;
+    wizardBackupType = 0;
+    restoreVerifyHash = true;
     if (_engineInitialized) {
-      extData = _engine.getExtData();
-      systemInfo = _engine.getSystemInfo();
-      notifyListeners();
+      _engine.saveSettings(settings);
+      startBackgroundEngine(silent: true);
     }
-    showToast('Reloaded external configuration from ExtData');
+    if (toast) {
+      showToast(
+          'Applied recommended defaults (Standard DEFLATE, Auto Threads, Verify ON).');
+    }
+    notifyListeners();
+  }
+
+  Future<void> syncAppInfoFromGitHub({bool showToastOnDone = false}) async {
+    if (isSyncingAppInfo) return;
+    isSyncingAppInfo = true;
+    appInfoStatusNote = 'Syncing app info from GitHub...';
+    notifyListeners();
+
+    final res = await GitHubAppInfoService.fetchAll();
+    isSyncingAppInfo = false;
+    appInfoIsLive = res.isLive;
+    appInfoIsOffline = res.isOffline;
+    appInfoIsRepoPrivate = res.isRepoNotFound;
+    appInfoStatusNote = res.statusNote;
+    final now = DateTime.now();
+    appInfoLastSync =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    if (res.extData != null) {
+      extData = res.extData!;
+    }
+    if (res.helpMarkdown.isNotEmpty) {
+      remoteHelpMarkdown = res.helpMarkdown;
+    }
+    if (res.termsMarkdown.isNotEmpty) {
+      remoteTermsMarkdown = res.termsMarkdown;
+    }
+    if (showToastOnDone) {
+      showToast(res.statusNote, isError: res.isOffline || res.isRepoNotFound);
+    }
+    notifyListeners();
+  }
+
+  void reloadExtData() {
+    unawaited(syncAppInfoFromGitHub(showToastOnDone: true));
   }
 
   void openExtDataFile() {
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final appInfoPath = '$exeDir\\app_info\\ExtData.json';
-    final path = extData.loadedFromPath.isNotEmpty
-        ? extData.loadedFromPath
-        : (File(appInfoPath).existsSync()
-            ? appInfoPath
-            : '$exeDir\\ExtData.json');
-    openPathOrUrl(path);
+    openPathOrUrl(
+      'https://github.com/mohit0129/Preserve-Data-Studio/blob/main/app_info/ExtData.json',
+    );
   }
 
   void previewNotInstalledDialog() {
@@ -837,26 +1078,105 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void setRestoreArchivePath(String path) {
+    if (restoreArchivePath == path) return;
+    restoreArchivePath = path;
+    restoreArchiveIsEncrypted = false;
+    restorePassword = '';
+    loadedRestoreManifest = null;
+    loadedSystemImageManifest = null;
+    notifyListeners();
+  }
+
+  void setWizardEnableAutomation(bool enabled) {
+    wizardEnableAutomation = enabled;
+    notifyListeners();
+  }
+
+  void setWizardScheduleEnabled(bool enabled) {
+    wizardScheduleEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setWizardScheduleInterval(int minutes) {
+    wizardScheduleIntervalMinutes = minutes < 1 ? 1 : minutes;
+    notifyListeners();
+  }
+
+  void setHealthArchivePath(String path) {
+    if (healthArchivePath == path) return;
+    healthArchivePath = path;
+    healthArchiveIsEncrypted = false;
+    healthPassword = '';
+    healthReport = null;
+    notifyListeners();
+  }
+
+  Future<void> probeHealthArchiveEncryption() async {
+    final trimmed = healthArchivePath.trim();
+    if (trimmed.isEmpty || !_engineInitialized) return;
+    if (_engine.isSystemImageFile(trimmed)) {
+      final sysM = await _engine.readSystemImageManifestAsync(trimmed, '');
+      healthArchiveIsEncrypted = sysM.isEncrypted;
+      notifyListeners();
+      return;
+    }
+    final res = await _engine.readManifestAsync(trimmed, password: '');
+    healthArchiveIsEncrypted =
+        res.isEncrypted || (res.manifest?.isEncrypted ?? false);
+    if (healthArchiveIsEncrypted && healthPassword.isEmpty) {
+      showToast(
+        'Archive is password protected. Enter password to run integrity scan.',
+        isError: false,
+      );
+    }
+    notifyListeners();
+  }
+
   void saveWizardAsProfile() {
     final sources = collectSelectedBackupSources();
     if (sources.isEmpty) {
-      showToast('Please check at least one disk, folder, or file for this profile.',
-          isError: true);
+      showToast(
+        'Please check at least one disk, folder, or file for this profile.',
+        isError: true,
+      );
       return;
     }
+    if (wizardEncrypt && wizardPassword.isEmpty) {
+      showToast(
+        'Please enter an encryption password or disable encryption.',
+        isError: true,
+      );
+      return;
+    }
+    const labels = ['Full', 'Incremental', 'Differential'];
+    final excludes = wizardExcludePattern
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     final profile = BackupProfileData(
       id: 'PROF_${DateTime.now().microsecondsSinceEpoch}',
-      name: wizardProfileName,
-      sourcePaths: sources,
-      destinationDirectory: wizardDestDir,
-      backupType: wizardBackupType,
-      compressionLevel: wizardCompression,
+      name: wizardProfileName.trim().isEmpty
+          ? 'Scheduled Backup'
+          : wizardProfileName.trim(),
+      sourcePaths: List<String>.from(sources),
+      destinationDirectory: wizardDestDir.trim().isEmpty
+          ? settings.defaultDestinationDirectory
+          : wizardDestDir.trim(),
+      backupType: wizardBackupType.clamp(0, 2),
+      backupTypeLabel: labels[wizardBackupType.clamp(0, 2)],
+      compressionLevel: wizardCompression.clamp(0, 4),
+      excludePatterns: excludes,
       enableEncryption: wizardEncrypt,
-      encryptionPassword: wizardPassword,
+      encryptionPassword: wizardEncrypt ? wizardPassword : '',
+      scheduleEnabled: wizardScheduleEnabled,
+      scheduleIntervalMinutes:
+          wizardScheduleIntervalMinutes < 1 ? 1 : wizardScheduleIntervalMinutes,
     );
-    _engine.addOrUpdateProfile(profile);
-    refreshActivityAndProfiles();
-    showToast('Profile saved successfully to Profiles & Automation!');
+    saveProfile(profile);
+    showToast('Automation profile saved to Profiles & Automation!');
+    notifyListeners();
   }
 
   // Restore Studio helpers
@@ -884,6 +1204,7 @@ class AppController extends ChangeNotifier {
         restorePassword,
       );
       isLoadingManifest = false;
+      restoreArchiveIsEncrypted = sysM.isEncrypted;
       if (sysM.success) {
         loadedSystemImageManifest = sysM;
         showToast(
@@ -893,9 +1214,11 @@ class AppController extends ChangeNotifier {
         }
       } else {
         showToast(
-            sysM.errorMessage.isNotEmpty
-                ? sysM.errorMessage
-                : 'Failed to read system image manifest.',
+            sysM.isEncrypted && restorePassword.isEmpty
+                ? 'Archive is password protected. Enter the password and click Load Archive.'
+                : (sysM.errorMessage.isNotEmpty
+                    ? sysM.errorMessage
+                    : 'Failed to read system image manifest.'),
             isError: true);
       }
       notifyListeners();
@@ -907,10 +1230,16 @@ class AppController extends ChangeNotifier {
       password: restorePassword,
     );
     isLoadingManifest = false;
+    restoreArchiveIsEncrypted =
+        res.isEncrypted || (res.manifest?.isEncrypted ?? false);
 
     if (res.success && res.manifest != null) {
       loadedRestoreManifest = res.manifest;
-      final name = File(restoreArchivePath).uri.pathSegments.last;
+      final parts = restoreArchivePath
+          .trim()
+          .split(RegExp(r'[\\/]'))
+          .where((s) => s.isNotEmpty);
+      final name = parts.isNotEmpty ? parts.last : restoreArchivePath.trim();
       showToast(fromDirectOpen
           ? 'Opened Preserve Data Backup file: $name'
           : 'Manifest loaded successfully!');
@@ -1014,6 +1343,10 @@ class AppController extends ChangeNotifier {
         _engine.isSystemImageFile(healthArchivePath.trim())) {
       final vr = await _engine.verifySystemImageAsync(
           healthArchivePath.trim(), healthPassword);
+      if (!vr.success &&
+          vr.summaryMessage.toLowerCase().contains('password')) {
+        healthArchiveIsEncrypted = true;
+      }
       healthReport = HealthReportData(
         overallArchiveHealthy: vr.success,
         totalEntries: vr.totalBlocks,
@@ -1021,13 +1354,41 @@ class AppController extends ChangeNotifier {
         corruptedEntries: vr.corruptedBlocks,
         totalBytes: vr.totalRawBytes,
         summaryMessage: vr.summaryMessage,
-        records: const [],
+        records: [
+          HealthRecordData(
+            relativePath:
+                'PDSYS01 Image Blocks (${vr.verifiedBlocks}/${vr.totalBlocks} verified, ${vr.zeroBlocks} zero-skipped)',
+            sizeBytes: vr.totalRawBytes,
+            compressedBytes: vr.manifest.totalStoredBytes,
+            manifestSha256: 'SHA-256 block table',
+            computedSha256: vr.corruptedBlocks == 0 ? 'SHA-256 matched' : 'MISMATCH',
+            isHealthy: vr.success && vr.corruptedBlocks == 0,
+            statusText: vr.success ? 'Verified 100% OK' : 'Integrity Mismatch',
+          ),
+        ],
       );
       isCheckingHealth = false;
       showToast(vr.summaryMessage, isError: !vr.success);
       refreshActivityAndProfiles();
       notifyListeners();
       return;
+    }
+
+    if (_engineInitialized && !healthArchiveIsEncrypted) {
+      final probe =
+          await _engine.readManifestAsync(healthArchivePath.trim(), password: '');
+      if (probe.isEncrypted || (probe.manifest?.isEncrypted ?? false)) {
+        healthArchiveIsEncrypted = true;
+        if (healthPassword.isEmpty) {
+          isCheckingHealth = false;
+          showToast(
+            'Archive is password protected. Enter the password and click Scan.',
+            isError: true,
+          );
+          notifyListeners();
+          return;
+        }
+      }
     }
 
     final report = await _engine.verifyArchiveAsync(
@@ -1347,7 +1708,7 @@ class AppController extends ChangeNotifier {
     _sysImgPollTimer?.cancel();
     _sysImgPollTimer =
         Timer.periodic(const Duration(milliseconds: 220), (timer) {
-      if (!_engineInitialized) {
+      if (_disposed || !_engineInitialized) {
         timer.cancel();
         return;
       }

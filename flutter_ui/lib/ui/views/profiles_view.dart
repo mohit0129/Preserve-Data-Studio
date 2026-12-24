@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../l10n/localization.dart';
 import '../../models/engine_models.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
@@ -21,6 +22,7 @@ class ProfilesView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pal = controller.palette;
+    final l10n = Localization.instance;
     final profiles = controller.profiles;
 
     return Padding(
@@ -29,41 +31,20 @@ class ProfilesView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PageHeader(
-            title: 'Backup Profiles & Scheduled Automation',
-            subtitle:
-                'Configure recurring automated backups, interval schedules, and instant manual execution.',
+            title: l10n.tr('PROF_TITLE'),
+            subtitle: l10n.tr('PROF_SUBTITLE'),
             accentColor: pal.accent,
             pal: pal,
           ),
-          SizedBox(
-            width: 256,
-            height: 38,
-            child: ElevatedButton.icon(
-              style: primaryBtnStyle(pal),
-              onPressed: () => _openProfileEditor(
-                context,
-                BackupProfileData(
-                  id: 'PROF_${DateTime.now().microsecondsSinceEpoch}',
-                  name: 'Scheduled Backup',
-                  destinationDirectory:
-                      controller.settings.defaultDestinationDirectory,
-                  scheduleIntervalMinutes: 60,
-                ),
-              ),
-              icon: const Icon(Icons.add_rounded, size: 19),
-              label: const Text('Create New Backup Profile'),
-            ),
-          ),
-          const SizedBox(height: 14),
           Expanded(
             child: profiles.isEmpty
                 ? Align(
                     alignment: Alignment.topCenter,
                     child: EmptyStateCard(
                       icon: Icons.schedule_rounded,
-                      title: 'No Backup Profiles Created Yet',
+                      title: l10n.tr('PROF_EMPTY_TITLE'),
                       subtitle:
-                          "Click 'Create New Backup Profile' above or save a configuration from the Backup Wizard.",
+                          "Open the Backup Wizard and check 'Create / Configure Backup Automation (Profile)' to create an automated backup.",
                       pal: pal,
                     ),
                   )
@@ -82,12 +63,14 @@ class ProfilesView extends StatelessWidget {
                               horizontal: 14, vertical: 11),
                           child: Row(
                             children: [
-                              _col('Name', 175, pal),
-                              _col('Type', 120, pal),
-                              _col('Sources', 90, pal),
-                              _col('Schedule', 130, pal),
-                              Expanded(child: _hdrText('Last Run Status', pal)),
-                              _col('Actions', 270, pal),
+                              _col(l10n.tr('COL_NAME'), 175, pal),
+                              _col(l10n.tr('COL_TYPE'), 120, pal),
+                              _col(l10n.tr('COL_SOURCES'), 90, pal),
+                              _col(l10n.tr('COL_SCHEDULE'), 130, pal),
+                              Expanded(
+                                  child: _hdrText(
+                                      l10n.tr('COL_LAST_RUN'), pal)),
+                              _col(l10n.tr('COL_ACTIONS'), 270, pal),
                             ],
                           ),
                         ),
@@ -146,7 +129,7 @@ class ProfilesView extends StatelessWidget {
                                                 textColor: pal.success,
                                               ),
                                             )
-                                          : Text('Manual Only',
+                                          : Text(l10n.tr('PROF_MANUAL'),
                                               style: TextStyle(
                                                   color: pal.textMuted,
                                                   fontSize: 12.5)),
@@ -183,7 +166,7 @@ class ProfilesView extends StatelessWidget {
                                                 icon: const Icon(
                                                     Icons.play_arrow_rounded,
                                                     size: 15),
-                                                label: const Text('Run'),
+                                                label: Text(l10n.tr('BTN_RUN')),
                                               ),
                                             ),
                                             const SizedBox(width: 6),
@@ -204,7 +187,8 @@ class ProfilesView extends StatelessWidget {
                                                 icon: const Icon(
                                                     Icons.edit_rounded,
                                                     size: 14),
-                                                label: const Text('Edit'),
+                                                label:
+                                                    Text(l10n.tr('BTN_EDIT')),
                                               ),
                                             ),
                                             const SizedBox(width: 6),
@@ -219,12 +203,28 @@ class ProfilesView extends StatelessWidget {
                                                               .symmetric(
                                                               horizontal: 10)),
                                                 ),
-                                                onPressed: () => controller
-                                                    .deleteProfile(prof.id),
+                                                onPressed: () async {
+                                                  final ok =
+                                                      await showConfirmYesNoDialog(
+                                                    context,
+                                                    pal: pal,
+                                                    title:
+                                                        'Delete Backup Profile?',
+                                                    message:
+                                                        'Are you sure you want to delete "${prof.name}"?\nExisting backup archives will NOT be deleted.',
+                                                    yesLabel: 'Yes, Delete',
+                                                    noLabel: 'No',
+                                                  );
+                                                  if (ok) {
+                                                    controller.deleteProfile(
+                                                        prof.id);
+                                                  }
+                                                },
                                                 icon: const Icon(
                                                     Icons.delete_rounded,
                                                     size: 14),
-                                                label: const Text('Delete'),
+                                                label:
+                                                    Text(l10n.tr('BTN_DELETE')),
                                               ),
                                             ),
                                           ],
@@ -277,7 +277,7 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
   static const _compLabels = [
     '0 - Fastest + Lowest Ratio (Raw Stream)',
     '1 - Fast + Low Ratio (XPRESS Huffman)',
-    '2 - Balanced + Medium Ratio (Deflate)',
+    '2 - Standard (DEFLATE) [Recommended, Default]',
     '3 - High Speed + High Ratio (LZMA2 Dict)',
     '4 - Fast + Highest Ratio (Ultra LZMA2)',
   ];
@@ -338,7 +338,7 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
               children: [
                 CardTitleRow(
                   icon: Icons.schedule_rounded,
-                  title: 'Configure Backup Profile',
+                  title: 'Edit Backup Profile',
                   accentColor: pal.accent,
                   pal: pal,
                 ),
@@ -466,7 +466,22 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
                             const SizedBox(width: 8),
                             OutlinedButton.icon(
                               style: secondaryBtnStyle(pal),
-                              onPressed: () => setState(() => _sources.clear()),
+                              onPressed: _sources.isEmpty
+                                  ? null
+                                  : () async {
+                                      final ok = await showConfirmYesNoDialog(
+                                        context,
+                                        pal: pal,
+                                        title: 'Clear Source List?',
+                                        message:
+                                            'Remove all ${_sources.length} source entries from this profile?',
+                                        yesLabel: 'Yes, Clear',
+                                        noLabel: 'No',
+                                      );
+                                      if (ok && mounted) {
+                                        setState(() => _sources.clear());
+                                      }
+                                    },
                               icon: const Icon(Icons.delete_outline_rounded,
                                   size: 16),
                               label: const Text('Clear'),
@@ -546,7 +561,7 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
                                     () => _enableEncryption = v ?? false),
                               ),
                               const SizedBox(width: 4),
-                              Text('Encrypt Backup with AES-256-CTR Password',
+                              Text('Encrypt Backup with AES-256 Password',
                                   style: TextStyle(
                                       color: pal.textPrimary, fontSize: 13)),
                             ],
@@ -628,7 +643,7 @@ class _ProfileEditorDialogState extends State<_ProfileEditorDialog> {
                         widget.controller.saveProfile(initial);
                         Navigator.of(context).pop();
                       },
-                      icon: const Icon(Icons.check_rounded, size: 17),
+                      icon: const Icon(Icons.save_rounded, size: 17),
                       label: const Text('Save Profile'),
                     ),
                     const SizedBox(width: 10),

@@ -144,7 +144,18 @@ void BackupEngine::ExecuteBackupThread(BackupConfig config, std::function<void(b
     manifest.files = std::move(fullSnapshotFiles);
 
     std::string safeName = config.profileName;
-    std::replace_if(safeName.begin(), safeName.end(), [](char c) { return c == ' ' || c == ':' || c == '/' || c == '\\'; }, '_');
+    if (safeName.empty()) safeName = "Backup";
+    std::replace_if(
+        safeName.begin(), safeName.end(),
+        [](unsigned char c) {
+            return c < 32 || c == ' ' || c == '<' || c == '>' || c == ':' ||
+                   c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*';
+        },
+        '_');
+    while (!safeName.empty() && (safeName.back() == '.' || safeName.back() == '_')) {
+        safeName.pop_back();
+    }
+    if (safeName.empty()) safeName = "Backup";
     std::string filename = safeName + "_" + backupId + ".pdi";
     std::filesystem::path archivePath = config.destinationDirectory / Utf8ToPath(filename);
     manifest.destinationArchive = PathToUtf8(archivePath);

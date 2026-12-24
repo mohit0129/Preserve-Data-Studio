@@ -999,33 +999,31 @@ class _DeleteImageDialogState extends State<DeleteImageDialog> {
   }
 
   Future<void> _deleteItem(ArchiveCatalogItemData item) async {
-    if (_permanentShred || item.isChainParent) {
-      final chainWarning = item.isChainParent
-          ? '\n\nWarning: "${item.fileName}" is a base/chain parent archive. Deleting it may break dependent incremental or differential backups.'
-          : '';
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(_permanentShred
-              ? 'Confirm Permanent Cryptographic Shred'
-              : 'Delete Chain Parent Archive?'),
-          content: Text(_permanentShred
-              ? 'Permanently overwrite and erase "${item.fileName}"?\nThis cannot be undone and is not recoverable from Recycle Bin.$chainWarning'
-              : 'Move "${item.fileName}" to Recycle Bin?$chainWarning'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel')),
-            ElevatedButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: Text(_permanentShred
-                    ? 'Shred Permanently'
-                    : 'Move to Recycle Bin')),
-          ],
-        ),
-      );
-      if (confirm != true) return;
-    }
+    final chainWarning = item.isChainParent
+        ? '\n\nWarning: "${item.fileName}" is a base/chain parent archive. Deleting it may break dependent incremental or differential backups.'
+        : '';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(_permanentShred
+            ? 'Confirm Permanent Cryptographic Shred'
+            : (item.isChainParent
+                ? 'Delete Chain Parent Archive?'
+                : 'Delete Backup Archive?')),
+        content: Text(_permanentShred
+            ? 'Permanently overwrite and erase "${item.fileName}"?\nThis cannot be undone and is not recoverable from Recycle Bin.$chainWarning'
+            : 'Are you sure you want to move "${item.fileName}" to Recycle Bin?$chainWarning'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(_permanentShred ? 'Yes, Shred' : 'Yes, Delete')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
 
     setState(() {
       _busy = true;
@@ -1357,7 +1355,7 @@ class _CheckImageDialogState extends State<CheckImageDialog> {
           OutlinedButton(
             style: secondaryBtnStyle(pal),
             onPressed: () {
-              widget.controller.healthArchivePath = _pathCtrl.text.trim();
+              widget.controller.setHealthArchivePath(_pathCtrl.text.trim());
               widget.controller.healthPassword = _passCtrl.text;
               Navigator.of(context).pop();
               widget.controller.switchTab(AppTab.healthCheck);
