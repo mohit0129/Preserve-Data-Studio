@@ -32,9 +32,9 @@ class GitHubAppInfoService {
 
   static ExtDataConfig defaultExtData() => const ExtDataConfig(
         appName: 'Preserve Data Studio',
-        appDisplayTitle: 'Preserve Data Studio Free V1.0.0',
-        appVersion: 'v1.0.0',
-        shortVersion: 'v1.0.0',
+        appDisplayTitle: 'Preserve Data Studio Free V1.2.0',
+        appVersion: 'v1.2.0',
+        shortVersion: 'v1.2.0',
         buildDate: '2026-12-23',
         publisher: 'Preserve Data Software',
         websiteUrl: 'https://preservedata.studio',

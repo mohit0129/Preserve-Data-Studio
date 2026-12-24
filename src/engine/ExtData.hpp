@@ -15,9 +15,9 @@ namespace PreserveData {
 
 struct ExtDataInfo {
     std::string appName = "Preserve Data Studio";
-    std::string appDisplayTitle = "Preserve Data Studio Free V1.0.0";
-    std::string appVersion = "v1.0.0";
-    std::string shortVersion = "v1.0.0";
+    std::string appDisplayTitle = "Preserve Data Studio Free V1.2.0";
+    std::string appVersion = "v1.2.0";
+    std::string shortVersion = "v1.2.0";
     std::string buildDate = "2026-12-23";
     std::string publisher = "Preserve Data Software";
 
