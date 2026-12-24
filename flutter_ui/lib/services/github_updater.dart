@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../generated/ext_data_defaults.dart';
 import '../models/engine_models.dart';
 
 class PendingUpdateManifest {
@@ -42,7 +43,7 @@ class PendingUpdateManifest {
 }
 
 class GitHubUpdater {
-  static const String defaultRepo = 'mohit0129/Preserve-Data-Studio';
+  static const String defaultRepo = ExtDataDefaults.githubRepo;
 
   static String extractOwnerRepo(String githubUrl) {
     final cleaned = githubUrl.trim();
@@ -66,45 +67,88 @@ class GitHubUpdater {
   static String channelDisplayName(int channel) {
     switch (channel) {
       case 1:
-        return 'Fast Ring Beta Channel';
-      case 2:
-        return 'Long-Term Support (LTS)';
+        return 'Beta Release (Pre-release)';
       case 0:
       default:
-        return 'Enterprise Stable Channel';
+        return 'Stable Release';
     }
   }
 
-  static List<int> _parseSemver(String raw) {
-    final match = RegExp(r'(\d+)(?:\.(\d+))?(?:\.(\d+))?').firstMatch(raw);
-    if (match == null) return const [0, 0, 0];
-    return [
-      int.tryParse(match.group(1) ?? '0') ?? 0,
-      int.tryParse(match.group(2) ?? '0') ?? 0,
-      int.tryParse(match.group(3) ?? '0') ?? 0,
-    ];
+  static ({List<int> core, List<String> prerelease}) _parseSemver(String raw) {
+    final trimmed = raw.trim();
+    final match = RegExp(
+      r'(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?',
+    ).firstMatch(trimmed);
+    if (match == null) {
+      return (core: const [0, 0, 0], prerelease: const []);
+    }
+    final preRaw = match.group(4);
+    final pre = (preRaw != null && preRaw.isNotEmpty)
+        ? preRaw.split('.').where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+    return (
+      core: [
+        int.tryParse(match.group(1) ?? '0') ?? 0,
+        int.tryParse(match.group(2) ?? '0') ?? 0,
+        int.tryParse(match.group(3) ?? '0') ?? 0,
+      ],
+      prerelease: pre,
+    );
   }
 
-  /// Returns > 0 if [remoteVersion] is newer than [currentVersion].
+  /// SemVer 2.0 comparison: returns > 0 if [remoteVersion] is newer than [currentVersion].
+  /// Stable releases outrank prereleases of the same core version (1.3.0 > 1.3.0-beta.2 > 1.3.0-beta.1).
   static int compareVersions(String remoteVersion, String currentVersion) {
     final r = _parseSemver(remoteVersion);
     final c = _parseSemver(currentVersion);
     for (var i = 0; i < 3; i++) {
-      if (r[i] != c[i]) return r[i] - c[i];
+      if (r.core[i] != c.core[i]) return r.core[i] - c.core[i];
     }
-    return 0;
+    if (r.prerelease.isEmpty && c.prerelease.isEmpty) return 0;
+    if (r.prerelease.isEmpty) return 1;
+    if (c.prerelease.isEmpty) return -1;
+
+    final minLen = r.prerelease.length < c.prerelease.length
+        ? r.prerelease.length
+        : c.prerelease.length;
+    for (var i = 0; i < minLen; i++) {
+      final ri = int.tryParse(r.prerelease[i]);
+      final ci = int.tryParse(c.prerelease[i]);
+      if (ri != null && ci != null) {
+        if (ri != ci) return ri - ci;
+      } else if (ri != null) {
+        return -1; // numeric < non-numeric per SemVer 2.0
+      } else if (ci != null) {
+        return 1;
+      } else {
+        final cmp = r.prerelease[i].compareTo(c.prerelease[i]);
+        if (cmp != 0) return cmp;
+      }
+    }
+    return r.prerelease.length - c.prerelease.length;
   }
 
   static Directory getUpdatesDirectory() {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    final base = (localAppData != null && localAppData.trim().isNotEmpty)
-        ? '$localAppData\\PreserveDataStudio\\updates'
-        : '${Directory.systemTemp.path}\\PreserveDataStudio\\updates';
+    if (Platform.isWindows) {
+      final localAppData = Platform.environment['LOCALAPPDATA'];
+      final base = (localAppData != null && localAppData.trim().isNotEmpty)
+          ? '$localAppData\\PreserveDataStudio\\updates'
+          : '${Directory.systemTemp.path}\\PreserveDataStudio\\updates';
+      return Directory(base);
+    }
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    if (Platform.isMacOS) {
+      return Directory('$home/Library/Application Support/PreserveDataStudio/updates');
+    }
+    final xdgCache = Platform.environment['XDG_CACHE_HOME'];
+    final base = (xdgCache != null && xdgCache.trim().isNotEmpty)
+        ? '$xdgCache/PreserveDataStudio/updates'
+        : '$home/.cache/PreserveDataStudio/updates';
     return Directory(base);
   }
 
   static File _pendingManifestFile() =>
-      File('${getUpdatesDirectory().path}\\pending_update.json');
+      File('${getUpdatesDirectory().path}${Platform.pathSeparator}pending_update.json');
 
   static PendingUpdateManifest? loadPendingUpdate(String currentVersion) {
     try {
@@ -149,7 +193,45 @@ class GitHubUpdater {
         bestExe ??= item;
       }
     }
-    return bestZip ?? bestExe ?? fallbackZip;
+    return bestExe ?? bestZip ?? fallbackZip;
+  }
+
+  static Map<String, dynamic>? selectAssetForCurrentPlatform(List<dynamic> assets) {
+    if (Platform.isWindows) return selectWindowsAsset(assets);
+    if (Platform.isMacOS) {
+      Map<String, dynamic>? bestDmg;
+      Map<String, dynamic>? bestZip;
+      for (final item in assets) {
+        if (item is! Map<String, dynamic>) continue;
+        final name = (item['name'] as String? ?? '').toLowerCase();
+        final url = (item['browser_download_url'] as String? ?? '').trim();
+        if (url.isEmpty) continue;
+        if (name.endsWith('.dmg')) {
+          bestDmg ??= item;
+        } else if (name.endsWith('.zip') &&
+            (name.contains('mac') || name.contains('darwin') || name.contains('osx'))) {
+          bestZip ??= item;
+        }
+      }
+      return bestDmg ?? bestZip;
+    }
+    Map<String, dynamic>? bestAppImage;
+    Map<String, dynamic>? bestDeb;
+    Map<String, dynamic>? bestTar;
+    for (final item in assets) {
+      if (item is! Map<String, dynamic>) continue;
+      final name = (item['name'] as String? ?? '').toLowerCase();
+      final url = (item['browser_download_url'] as String? ?? '').trim();
+      if (url.isEmpty) continue;
+      if (name.endsWith('.appimage')) {
+        bestAppImage ??= item;
+      } else if (name.endsWith('.deb')) {
+        bestDeb ??= item;
+      } else if (name.endsWith('.tar.gz') && name.contains('linux')) {
+        bestTar ??= item;
+      }
+    }
+    return bestAppImage ?? bestDeb ?? bestTar;
   }
 
   static Future<UpdateInfoData> checkLatestRelease({
@@ -162,7 +244,7 @@ class GitHubUpdater {
     final repo = extractOwnerRepo(githubUrl);
     final channelName = channelDisplayName(channel);
     final endpoint = channel == 1
-        ? 'https://api.github.com/repos/$repo/releases?per_page=5'
+        ? 'https://api.github.com/repos/$repo/releases?per_page=10'
         : 'https://api.github.com/repos/$repo/releases/latest';
 
     HttpClient? client;
@@ -208,11 +290,17 @@ class GitHubUpdater {
       if (decoded is Map<String, dynamic>) {
         release = decoded;
       } else if (decoded is List && decoded.isNotEmpty) {
+        String bestTag = '';
         for (final entry in decoded) {
-          if (entry is Map<String, dynamic> &&
-              (entry['draft'] as bool? ?? false) == false) {
+          if (entry is! Map<String, dynamic> ||
+              (entry['draft'] as bool? ?? false)) {
+            continue;
+          }
+          final tag = (entry['tag_name'] as String? ?? '').trim();
+          if (release == null ||
+              (tag.isNotEmpty && compareVersions(tag, bestTag) > 0)) {
             release = entry;
-            break;
+            bestTag = tag;
           }
         }
       }
@@ -240,7 +328,7 @@ class GitHubUpdater {
               'https://github.com/$repo/releases')
           .trim();
       final assets = release['assets'] as List<dynamic>? ?? const [];
-      final asset = selectWindowsAsset(assets);
+      final asset = selectAssetForCurrentPlatform(assets);
       final assetName = (asset?['name'] as String? ?? '').trim();
       final assetUrl = (asset?['browser_download_url'] as String? ?? '').trim();
       final assetSize = (asset?['size'] as num?)?.toInt() ?? 0;
@@ -292,6 +380,10 @@ class GitHubUpdater {
     if (info.assetDownloadUrl.isEmpty) {
       throw StateError('No downloadable Windows asset found in this release.');
     }
+    final dlUri = Uri.tryParse(info.assetDownloadUrl);
+    if (dlUri == null || dlUri.scheme.toLowerCase() != 'https') {
+      throw StateError('Refusing to download update over a non-HTTPS URL.');
+    }
 
     final updatesDir = getUpdatesDirectory();
     if (!updatesDir.existsSync()) {
@@ -300,8 +392,8 @@ class GitHubUpdater {
 
     final safeName = info.assetName.isNotEmpty
         ? info.assetName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
-        : 'PreserveDataStudio_${info.shortVersion}.zip';
-    final outFile = File('${updatesDir.path}\\$safeName');
+        : 'PreserveDataStudio_${info.shortVersion}.${Platform.isWindows ? "exe" : (Platform.isMacOS ? "dmg" : "tar.gz")}';
+    final outFile = File('${updatesDir.path}${Platform.pathSeparator}$safeName');
     final tmpFile = File('${outFile.path}.part');
     if (tmpFile.existsSync()) tmpFile.deleteSync();
 
@@ -340,6 +432,11 @@ class GitHubUpdater {
         if (tmpFile.existsSync()) tmpFile.deleteSync();
         throw StateError('Downloaded an empty update package from GitHub.');
       }
+      if (info.assetSizeBytes > 0 && received != info.assetSizeBytes) {
+        if (tmpFile.existsSync()) tmpFile.deleteSync();
+        throw StateError(
+            'Incomplete update download ($received of ${info.assetSizeBytes} bytes).');
+      }
 
       if (outFile.existsSync()) outFile.deleteSync();
       tmpFile.renameSync(outFile.path);
@@ -372,8 +469,53 @@ class GitHubUpdater {
       final appDir = File(exePath).parent.path;
       final currentPid = pid;
       final updatesDir = getUpdatesDirectory();
-      final scriptFile = File('${updatesDir.path}\\apply_update.ps1');
       final manifestPath = _pendingManifestFile().path;
+
+      if (!Platform.isWindows) {
+        String shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+        final scriptFile = File('${updatesDir.path}/apply_update.sh');
+        final pkg = pending.filePath;
+        final isTar = pkg.toLowerCase().endsWith('.tar.gz');
+        final isDmg = pkg.toLowerCase().endsWith('.dmg');
+        final script = '''#!/bin/sh
+TARGET_PID=$currentPid
+PKG=${shQuote(pkg)}
+APP_DIR=${shQuote(appDir)}
+EXE_PATH=${shQuote(exePath)}
+MANIFEST=${shQuote(manifestPath)}
+for i in \$(seq 1 120); do
+  kill -0 "\$TARGET_PID" 2>/dev/null || break
+  sleep 0.25
+done
+OK=0
+if [ "${isTar ? 1 : 0}" = "1" ]; then
+  STAGE="\$(mktemp -d)"
+  if tar -xzf "\$PKG" -C "\$STAGE"; then
+    cp -rf "\$STAGE"/* "\$APP_DIR"/ && OK=1
+  fi
+  rm -rf "\$STAGE"
+elif [ "${isDmg ? 1 : 0}" = "1" ]; then
+  if open "\$PKG"; then
+    OK=1
+  fi
+else
+  chmod +x "\$PKG" && OK=1
+fi
+if [ "\$OK" = "1" ]; then
+  rm -f "\$PKG" "\$MANIFEST"
+fi
+if [ -x "\$EXE_PATH" ]; then
+  nohup "\$EXE_PATH" >/dev/null 2>&1 &
+fi
+''';
+        scriptFile.writeAsStringSync(script, encoding: utf8);
+        await Process.run('chmod', ['+x', scriptFile.path]);
+        await Process.start('/bin/sh', [scriptFile.path],
+            mode: ProcessStartMode.detached);
+        return true;
+      }
+
+      final scriptFile = File('${updatesDir.path}\\apply_update.ps1');
 
       String psEscape(String s) => s.replaceAll("'", "''");
       final isZip = pending.filePath.toLowerCase().endsWith('.zip');
@@ -405,16 +547,26 @@ Get-Process -Name 'PreserveDataEngine' -ErrorAction SilentlyContinue | Stop-Proc
 \$exePath = '${psEscape(exePath)}'
 \$extractDir = Join-Path '${psEscape(updatesDir.path)}' 'staging_extract'
 if (Test-Path \$extractDir) { Remove-Item -Recurse -Force \$extractDir }
-Expand-Archive -Path \$zipPath -DestinationPath \$extractDir -Force
-\$sourceRoot = \$extractDir
-\$nestedExe = Get-ChildItem -Path \$extractDir -Recurse -Filter 'PreserveDataStudio.exe' | Select-Object -First 1
-if (\$nestedExe) { \$sourceRoot = \$nestedExe.Directory.FullName }
-Get-ChildItem -Path \$sourceRoot -Force | ForEach-Object {
-    if (\$_.Name -notin @('config', 'logs')) {
-        Copy-Item -Path \$_.FullName -Destination \$appDir -Recurse -Force
+\$copyOk = \$false
+try {
+    \$ErrorActionPreference = 'Stop'
+    Expand-Archive -Path \$zipPath -DestinationPath \$extractDir -Force
+    \$sourceRoot = \$extractDir
+    \$nestedExe = Get-ChildItem -Path \$extractDir -Recurse -Filter 'PreserveDataStudio.exe' | Select-Object -First 1
+    if (\$nestedExe) { \$sourceRoot = \$nestedExe.Directory.FullName }
+    Get-ChildItem -Path \$sourceRoot -Force | ForEach-Object {
+        if (\$_.Name -notin @('config', 'logs')) {
+            Copy-Item -Path \$_.FullName -Destination \$appDir -Recurse -Force
+        }
     }
+    \$copyOk = \$true
+} catch {
+    \$copyOk = \$false
 }
-Remove-Item -Force '${psEscape(manifestPath)}' -ErrorAction SilentlyContinue
+if (\$copyOk) {
+    Remove-Item -Force \$zipPath -ErrorAction SilentlyContinue
+    Remove-Item -Force '${psEscape(manifestPath)}' -ErrorAction SilentlyContinue
+}
 Remove-Item -Recurse -Force \$extractDir -ErrorAction SilentlyContinue
 Start-Process -FilePath \$exePath
 '''
@@ -428,12 +580,18 @@ for (\$i = 0; \$i -lt 120; \$i++) {
 }
 \$installer = '${psEscape(pending.filePath)}'
 \$exePath = '${psEscape(exePath)}'
-Remove-Item -Force '${psEscape(manifestPath)}' -ErrorAction SilentlyContinue
-Start-Process -FilePath \$installer -Wait
-if (Test-Path \$exePath) { Start-Process -FilePath \$exePath }
+\$proc = Start-Process -FilePath \$installer -Wait -PassThru
+if (\$proc -and \$proc.ExitCode -eq 0) {
+    Remove-Item -Force \$installer -ErrorAction SilentlyContinue
+    Remove-Item -Force '${psEscape(manifestPath)}' -ErrorAction SilentlyContinue
+}
+if (-not (Get-Process -Name 'PreserveDataStudio' -ErrorAction SilentlyContinue) -and (Test-Path \$exePath)) {
+    Start-Process -FilePath \$exePath
+}
 ''';
 
-      scriptFile.writeAsStringSync(script, encoding: utf8);
+      // Prefix UTF-8 BOM so Windows PowerShell 5.1 preserves non-ASCII user paths cleanly.
+      scriptFile.writeAsStringSync('\uFEFF$script', encoding: utf8);
 
       await Process.start(
         'powershell.exe',

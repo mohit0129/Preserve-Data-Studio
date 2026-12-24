@@ -1,3 +1,5 @@
+import '../generated/ext_data_defaults.dart';
+
 enum AppTab {
   dashboard,
   backupWizard,
@@ -32,18 +34,19 @@ class SystemInfo {
 
   const SystemInfo({
     this.hwCores = 8,
-    this.version = 'v4.5.0 Enterprise',
-    this.shortVersion = 'v4.5.0',
-    this.buildDate = '2026-08-28',
+    this.version = ExtDataDefaults.appVersion,
+    this.shortVersion = ExtDataDefaults.shortVersion,
+    this.buildDate = ExtDataDefaults.buildDate,
     this.userProfile = '',
     this.isShellRegistered = true,
   });
 
   factory SystemInfo.fromJson(Map<String, dynamic> j) => SystemInfo(
         hwCores: (j['hwCores'] as num?)?.toInt() ?? 8,
-        version: j['version'] as String? ?? 'v4.5.0 Enterprise',
-        shortVersion: j['shortVersion'] as String? ?? 'v4.5.0',
-        buildDate: j['buildDate'] as String? ?? '2026-08-28',
+        version: j['version'] as String? ?? ExtDataDefaults.appVersion,
+        shortVersion:
+            j['shortVersion'] as String? ?? ExtDataDefaults.shortVersion,
+        buildDate: j['buildDate'] as String? ?? ExtDataDefaults.buildDate,
         userProfile: j['userProfile'] as String? ?? '',
         isShellRegistered: j['isShellRegistered'] as bool? ?? true,
       );
@@ -356,10 +359,10 @@ class UpdateInfoData {
 
   const UpdateInfoData({
     this.isUpToDate = true,
-    this.currentVersion = 'v4.5.0 Enterprise',
-    this.latestVersion = 'v4.5.0 Enterprise',
-    this.shortVersion = 'v4.5.0',
-    this.buildDate = '2026-08-28',
+    this.currentVersion = ExtDataDefaults.appVersion,
+    this.latestVersion = ExtDataDefaults.appVersion,
+    this.shortVersion = ExtDataDefaults.shortVersion,
+    this.buildDate = ExtDataDefaults.buildDate,
     this.channelName = 'Enterprise Stable Channel',
     this.releaseNotes = '',
     this.releaseUrl = '',
@@ -406,10 +409,13 @@ class UpdateInfoData {
 
   factory UpdateInfoData.fromJson(Map<String, dynamic> j) => UpdateInfoData(
         isUpToDate: j['isUpToDate'] as bool? ?? true,
-        currentVersion: j['currentVersion'] as String? ?? 'v4.5.0 Enterprise',
-        latestVersion: j['latestVersion'] as String? ?? 'v4.5.0 Enterprise',
-        shortVersion: j['shortVersion'] as String? ?? 'v4.5.0',
-        buildDate: j['buildDate'] as String? ?? '2026-08-28',
+        currentVersion:
+            j['currentVersion'] as String? ?? ExtDataDefaults.appVersion,
+        latestVersion:
+            j['latestVersion'] as String? ?? ExtDataDefaults.appVersion,
+        shortVersion:
+            j['shortVersion'] as String? ?? ExtDataDefaults.shortVersion,
+        buildDate: j['buildDate'] as String? ?? ExtDataDefaults.buildDate,
         channelName:
             j['channelName'] as String? ?? 'Enterprise Stable Channel',
         releaseNotes: j['releaseNotes'] as String? ?? '',
@@ -841,36 +847,39 @@ class ExtDataConfig {
   final String supportPhone;
   final String communityUrl;
   final String notInstalledTitle;
+  final String notInstalledMainInstruction;
   final String notInstalledMessage;
   final String downloadButtonLabel;
+  final String notInstalledLaterButtonLabel;
   final String notInstalledFooterLinkLabel;
   final String copyright;
   final String loadedFromPath;
 
   const ExtDataConfig({
-    this.appName = 'Preserve Data Studio',
-    this.appDisplayTitle = 'Preserve Data Studio Free V1.0.0',
-    this.appVersion = 'v1.0.0',
-    this.shortVersion = 'v1.0.0',
-    this.buildDate = '2026-12-23',
-    this.publisher = 'Preserve Data Software',
-    this.websiteUrl = 'https://preservedata.studio',
-    this.downloadUrl =
-        'https://github.com/mohit0129/Preserve-Data-Studio/releases/latest',
-    this.releaseNotesUrl =
-        'https://github.com/mohit0129/Preserve-Data-Studio/releases',
-    this.documentationUrl =
-        'https://github.com/mohit0129/Preserve-Data-Studio#readme',
-    this.githubUrl = 'https://github.com/mohit0129/Preserve-Data-Studio',
-    this.supportEmail = 'support@preservedata.studio',
-    this.supportPhone = '',
-    this.communityUrl = '',
-    this.notInstalledTitle = 'Preserve Data Studio - Software Not Installed',
-    this.notInstalledMessage =
-        'Preserve Data Studio is not installed in this system. Install the software and try again later.',
-    this.downloadButtonLabel = 'Download & Install Software',
-    this.notInstalledFooterLinkLabel = 'Install Software / Download Link',
-    this.copyright = 'Copyright (c) 2026 Preserve Data Studio',
+    this.appName = ExtDataDefaults.appName,
+    this.appDisplayTitle = ExtDataDefaults.appDisplayTitle,
+    this.appVersion = ExtDataDefaults.appVersion,
+    this.shortVersion = ExtDataDefaults.shortVersion,
+    this.buildDate = ExtDataDefaults.buildDate,
+    this.publisher = ExtDataDefaults.publisher,
+    this.websiteUrl = ExtDataDefaults.websiteUrl,
+    this.downloadUrl = ExtDataDefaults.downloadUrl,
+    this.releaseNotesUrl = ExtDataDefaults.releaseNotesUrl,
+    this.documentationUrl = ExtDataDefaults.documentationUrl,
+    this.githubUrl = ExtDataDefaults.githubUrl,
+    this.supportEmail = ExtDataDefaults.supportEmail,
+    this.supportPhone = ExtDataDefaults.supportPhone,
+    this.communityUrl = ExtDataDefaults.communityUrl,
+    this.notInstalledTitle = ExtDataDefaults.notInstalledTitle,
+    this.notInstalledMainInstruction =
+        ExtDataDefaults.notInstalledMainInstruction,
+    this.notInstalledMessage = ExtDataDefaults.notInstalledMessage,
+    this.downloadButtonLabel = ExtDataDefaults.downloadButtonLabel,
+    this.notInstalledLaterButtonLabel =
+        ExtDataDefaults.notInstalledLaterButtonLabel,
+    this.notInstalledFooterLinkLabel =
+        ExtDataDefaults.notInstalledFooterLinkLabel,
+    this.copyright = ExtDataDefaults.copyright,
     this.loadedFromPath = 'built-in defaults',
   });
 
@@ -881,35 +890,34 @@ class ExtDataConfig {
     }
 
     return ExtDataConfig(
-      appName: pick('appName', 'Preserve Data Studio'),
-      appDisplayTitle:
-          pick('appDisplayTitle', 'Preserve Data Studio Free V1.0.0'),
-      appVersion: pick('appVersion', 'v1.0.0'),
-      shortVersion: pick('shortVersion', 'v1.0.0'),
-      buildDate: pick('buildDate', '2026-12-23'),
-      publisher: pick('publisher', 'Preserve Data Software'),
-      websiteUrl: pick('websiteUrl', 'https://preservedata.studio'),
-      downloadUrl: pick('downloadUrl',
-          'https://github.com/mohit0129/Preserve-Data-Studio/releases/latest'),
-      releaseNotesUrl: pick('releaseNotesUrl',
-          'https://github.com/mohit0129/Preserve-Data-Studio/releases'),
-      documentationUrl: pick('documentationUrl',
-          'https://github.com/mohit0129/Preserve-Data-Studio#readme'),
-      githubUrl: pick(
-          'githubUrl', 'https://github.com/mohit0129/Preserve-Data-Studio'),
-      supportEmail: pick('supportEmail', 'support@preservedata.studio'),
+      appName: pick('appName', ExtDataDefaults.appName),
+      appDisplayTitle: pick('appDisplayTitle', ExtDataDefaults.appDisplayTitle),
+      appVersion: pick('appVersion', ExtDataDefaults.appVersion),
+      shortVersion: pick('shortVersion', ExtDataDefaults.shortVersion),
+      buildDate: pick('buildDate', ExtDataDefaults.buildDate),
+      publisher: pick('publisher', ExtDataDefaults.publisher),
+      websiteUrl: pick('websiteUrl', ExtDataDefaults.websiteUrl),
+      downloadUrl: pick('downloadUrl', ExtDataDefaults.downloadUrl),
+      releaseNotesUrl: pick('releaseNotesUrl', ExtDataDefaults.releaseNotesUrl),
+      documentationUrl:
+          pick('documentationUrl', ExtDataDefaults.documentationUrl),
+      githubUrl: pick('githubUrl', ExtDataDefaults.githubUrl),
+      supportEmail: pick('supportEmail', ExtDataDefaults.supportEmail),
       supportPhone: (j['supportPhone'] as String? ?? '').trim(),
       communityUrl: (j['communityUrl'] as String? ?? '').trim(),
-      notInstalledTitle: pick('notInstalledTitle',
-          'Preserve Data Studio - Software Not Installed'),
-      notInstalledMessage: pick('notInstalledMessage',
-          'Preserve Data Studio is not installed in this system. Install the software and try again later.'),
+      notInstalledTitle:
+          pick('notInstalledTitle', ExtDataDefaults.notInstalledTitle),
+      notInstalledMainInstruction: pick('notInstalledMainInstruction',
+          ExtDataDefaults.notInstalledMainInstruction),
+      notInstalledMessage:
+          pick('notInstalledMessage', ExtDataDefaults.notInstalledMessage),
       downloadButtonLabel:
-          pick('downloadButtonLabel', 'Download & Install Software'),
+          pick('downloadButtonLabel', ExtDataDefaults.downloadButtonLabel),
+      notInstalledLaterButtonLabel: pick('notInstalledLaterButtonLabel',
+          ExtDataDefaults.notInstalledLaterButtonLabel),
       notInstalledFooterLinkLabel: pick('notInstalledFooterLinkLabel',
-          'Install Software / Download Link'),
-      copyright:
-          pick('copyright', 'Copyright (c) 2026 Preserve Data Studio'),
+          ExtDataDefaults.notInstalledFooterLinkLabel),
+      copyright: pick('copyright', ExtDataDefaults.copyright),
       loadedFromPath: (j['loadedFromPath'] as String? ?? '').trim(),
     );
   }

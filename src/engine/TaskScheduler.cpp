@@ -1,15 +1,23 @@
 #include "TaskScheduler.hpp"
 #include "AtomicFile.hpp"
+#include "CryptoHash.hpp"
+#include "PlatformCompat.hpp"
 #include "../../third_party/json/json.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#ifdef _WIN32
 #include <shlobj.h>
 #include <windows.h>
 #include <wincrypt.h>
-
 #pragma comment(lib, "crypt32.lib")
+#else
+#include <fcntl.h>
+#include <openssl/rand.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using json = nlohmann::json;
 
@@ -18,7 +26,9 @@ namespace PreserveData {
 namespace {
 
 constexpr const char* kDpapiPrefix = "dpapi:";
+constexpr const char* kPosixEncPrefix = "pdsenc:";
 
+#ifdef _WIN32
 std::string BytesToBase64(const BYTE* data, DWORD len) {
     if (!data || len == 0) return {};
     DWORD outLen = 0;
@@ -47,26 +57,82 @@ bool Base64ToBytes(const std::string& b64, std::vector<BYTE>& out) {
     return CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()),
                                 CRYPT_STRING_BASE64, out.data(), &outLen, nullptr, nullptr) != FALSE;
 }
+#else
+std::string BytesToBase64(const uint8_t* data, size_t len) {
+    static const char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2) / 3) * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = static_cast<uint32_t>(data[i]) << 16;
+        if (i + 1 < len) v |= static_cast<uint32_t>(data[i + 1]) << 8;
+        if (i + 2 < len) v |= static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kTbl[(v >> 18) & 0x3F]);
+        out.push_back(kTbl[(v >> 12) & 0x3F]);
+        out.push_back((i + 1 < len) ? kTbl[(v >> 6) & 0x3F] : '=');
+        out.push_back((i + 2 < len) ? kTbl[v & 0x3F] : '=');
+    }
+    return out;
+}
+
+bool Base64ToBytes(const std::string& b64, std::vector<uint8_t>& out) {
+    auto val = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    out.clear();
+    uint32_t buf = 0;
+    int bits = 0;
+    for (unsigned char c : b64) {
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
+        int d = val(c);
+        if (d < 0) return false;
+        buf = (buf << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<uint8_t>((buf >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
+std::string LoadOrCreateLocalKeyHex() {
+    auto keyPath = Platform::GetAppDataDirectory() / ".keystore.key";
+    std::error_code ec;
+    if (std::filesystem::exists(keyPath, ec)) {
+        std::ifstream in(keyPath, std::ios::binary);
+        std::string hex;
+        if (in >> hex && hex.size() >= 64) {
+            return hex;
+        }
+    }
+    uint8_t raw[32]{};
+    if (RAND_bytes(raw, sizeof(raw)) != 1) return {};
+    std::string hex = CryptoHash::BytesToHex(raw, sizeof(raw));
+    Platform::SecureZero(raw, sizeof(raw));
+    int fd = ::open(keyPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        (void)::write(fd, hex.data(), hex.size());
+        ::fsync(fd);
+        ::close(fd);
+    }
+    return hex;
+}
+#endif
 
 std::filesystem::path GetAppDataDirectory() {
-    wchar_t path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, path))) {
-        std::filesystem::path p = path;
-        p = p / "PreserveDataStudio";
-        std::error_code ec;
-        std::filesystem::create_directories(p, ec);
-        return p;
-    }
-    std::filesystem::path fallback = "PreserveData_data";
-    std::error_code ec;
-    std::filesystem::create_directories(fallback, ec);
-    return fallback;
+    return Platform::GetAppDataDirectory();
 }
 
 } // namespace
 
 std::string TaskScheduler::ProtectSecret(const std::string& plain) {
     if (plain.empty()) return {};
+#ifdef _WIN32
     if (plain.rfind(kDpapiPrefix, 0) == 0) return plain;
 
     DATA_BLOB inBlob{};
@@ -82,12 +148,22 @@ std::string TaskScheduler::ProtectSecret(const std::string& plain) {
     LocalFree(outBlob.pbData);
     if (encoded.empty()) return plain;
     return std::string(kDpapiPrefix) + encoded;
+#else
+    if (plain.rfind(kPosixEncPrefix, 0) == 0 || plain.rfind(kDpapiPrefix, 0) == 0) return plain;
+    std::string keyHex = LoadOrCreateLocalKeyHex();
+    if (keyHex.empty()) return plain;
+    std::vector<uint8_t> pt(plain.begin(), plain.end());
+    std::vector<uint8_t> ct;
+    if (!CryptoHash::EncryptAES256(pt, keyHex, ct)) return plain;
+    Platform::SecureZero(keyHex.data(), keyHex.size());
+    return std::string(kPosixEncPrefix) + BytesToBase64(ct.data(), ct.size());
+#endif
 }
 
 std::string TaskScheduler::UnprotectSecret(const std::string& stored) {
     if (stored.empty()) return {};
+#ifdef _WIN32
     if (stored.rfind(kDpapiPrefix, 0) != 0) {
-        // Legacy plaintext entry — returned transparently and re-encrypted on next Save().
         return stored;
     }
     std::vector<BYTE> cipher;
@@ -107,6 +183,23 @@ std::string TaskScheduler::UnprotectSecret(const std::string& stored) {
     SecureZeroMemory(outBlob.pbData, outBlob.cbData);
     LocalFree(outBlob.pbData);
     return plain;
+#else
+    if (stored.rfind(kPosixEncPrefix, 0) != 0) {
+        return stored.rfind(kDpapiPrefix, 0) == 0 ? std::string{} : stored;
+    }
+    std::string keyHex = LoadOrCreateLocalKeyHex();
+    if (keyHex.empty()) return {};
+    std::vector<uint8_t> ct, pt;
+    if (!Base64ToBytes(stored.substr(std::strlen(kPosixEncPrefix)), ct) || ct.empty()) {
+        return {};
+    }
+    bool ok = CryptoHash::DecryptAES256(ct, keyHex, pt);
+    Platform::SecureZero(keyHex.data(), keyHex.size());
+    if (!ok) return {};
+    std::string plain(pt.begin(), pt.end());
+    Platform::SecureZero(pt.data(), pt.size());
+    return plain;
+#endif
 }
 
 TaskScheduler::TaskScheduler() = default;
@@ -328,7 +421,7 @@ void TaskScheduler::Load() {
             p.excludePatterns = pj.value("excludePatterns", std::vector<std::string>{});
             p.enableEncryption = pj.value("enableEncryption", false);
             std::string rawPass = pj.value("encryptionPassword", "");
-            if (!rawPass.empty() && rawPass.rfind(kDpapiPrefix, 0) != 0) {
+            if (!rawPass.empty() && rawPass.rfind(kDpapiPrefix, 0) != 0 && rawPass.rfind(kPosixEncPrefix, 0) != 0) {
                 needsMigrationSave = true;
             }
             p.encryptionPassword = UnprotectSecret(rawPass);

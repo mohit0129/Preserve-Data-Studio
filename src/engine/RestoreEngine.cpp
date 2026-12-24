@@ -315,7 +315,11 @@ void RestoreEngine::ExecuteRestoreThread(RestoreConfig config, std::function<voi
                 auto now = std::chrono::system_clock::now();
                 auto in_t = std::chrono::system_clock::to_time_t(now);
                 std::tm bt{};
+#ifdef _WIN32
                 localtime_s(&bt, &in_t);
+#else
+                localtime_r(&in_t, &bt);
+#endif
                 char timeBuf[32]{};
                 std::strftime(timeBuf, sizeof(timeBuf), "_restored_%Y%m%d_%H%M%S", &bt);
                 destPath = destPath.parent_path() / Utf8ToPath(PathToUtf8(destPath.stem()) + timeBuf + PathToUtf8(destPath.extension()));

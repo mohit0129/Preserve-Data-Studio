@@ -7,6 +7,13 @@ echo ========================================================
 
 cd /d "%~dp0"
 
+echo [SYNC] Syncing metadata from app_info\ExtData.json...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\sync_extdata.ps1"
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] ExtData sync failed!
+    exit /b %ERRORLEVEL%
+)
+
 where flutter >nul 2>nul
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Flutter CLI not found in PATH. Install Flutter Windows SDK first.

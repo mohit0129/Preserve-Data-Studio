@@ -1,22 +1,28 @@
 #define NOMINMAX
 #include "CryptoHash.hpp"
-#include <windows.h>
-#include <bcrypt.h>
 #include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
-
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
+#endif
+#else
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 #endif
 
 namespace PreserveData {
 
 namespace {
 
+#ifdef _WIN32
 struct ThreadCngCache {
     BCRYPT_ALG_HANDLE shaAlg = NULL;
     BCRYPT_ALG_HANDLE hmacShaAlg = NULL;
@@ -56,8 +62,18 @@ inline ThreadCngCache& GetCngCache() {
     thread_local ThreadCngCache cache;
     return cache;
 }
+#endif
+
+bool RandomBytes(uint8_t* out, size_t len) {
+#ifdef _WIN32
+    return NT_SUCCESS(BCryptGenRandom(NULL, out, static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#else
+    return RAND_bytes(out, static_cast<int>(len)) == 1;
+#endif
+}
 
 bool ComputeHmacSha256Raw(const uint8_t key[32], uint64_t chunkIdx, const uint8_t* data, size_t len, uint8_t outTag[32]) {
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetHmacSha();
     if (!hAlg) return false;
     BCRYPT_HASH_HANDLE hHash = NULL;
@@ -77,6 +93,133 @@ bool ComputeHmacSha256Raw(const uint8_t key[32], uint64_t chunkIdx, const uint8_
     }
     BCryptDestroyHash(hHash);
     return NT_SUCCESS(status);
+#else
+    HMAC_CTX* ctx = HMAC_CTX_new();
+    if (!ctx) return false;
+    bool ok = HMAC_Init_ex(ctx, key, 32, EVP_sha256(), nullptr) == 1 &&
+              HMAC_Update(ctx, reinterpret_cast<const unsigned char*>(&chunkIdx), sizeof(chunkIdx)) == 1;
+    if (ok && data && len > 0) {
+        ok = HMAC_Update(ctx, data, len) == 1;
+    }
+    unsigned int outLen = 0;
+    if (ok) {
+        ok = HMAC_Final(ctx, outTag, &outLen) == 1 && outLen == 32;
+    }
+    HMAC_CTX_free(ctx);
+    return ok;
+#endif
+}
+
+bool Aes256CbcEncrypt(const uint8_t key[32], const uint8_t iv[16], const uint8_t* plain, size_t plainLen, std::vector<uint8_t>& outCipher) {
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
+    if (!hAlg) return false;
+    BCRYPT_KEY_HANDLE hKey = NULL;
+    if (!NT_SUCCESS(BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, const_cast<PUCHAR>(key), 32, 0))) return false;
+    uint8_t ivQ[16];
+    memcpy(ivQ, iv, 16);
+    ULONG cipherLen = 0;
+    NTSTATUS status = BCryptEncrypt(hKey, const_cast<PUCHAR>(plain), static_cast<ULONG>(plainLen), NULL, ivQ, 16, NULL, 0, &cipherLen, BCRYPT_BLOCK_PADDING);
+    if (!NT_SUCCESS(status)) {
+        BCryptDestroyKey(hKey);
+        return false;
+    }
+    uint8_t ivE[16];
+    memcpy(ivE, iv, 16);
+    outCipher.resize(cipherLen);
+    ULONG written = 0;
+    status = BCryptEncrypt(hKey, const_cast<PUCHAR>(plain), static_cast<ULONG>(plainLen), NULL, ivE, 16, outCipher.data(), cipherLen, &written, BCRYPT_BLOCK_PADDING);
+    BCryptDestroyKey(hKey);
+    if (!NT_SUCCESS(status)) return false;
+    outCipher.resize(written);
+    return true;
+#else
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    outCipher.resize(plainLen + 32);
+    int len1 = 0, len2 = 0;
+    bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key, iv) == 1 &&
+              EVP_EncryptUpdate(ctx, outCipher.data(), &len1, plain, static_cast<int>(plainLen)) == 1 &&
+              EVP_EncryptFinal_ex(ctx, outCipher.data() + len1, &len2) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) {
+        outCipher.clear();
+        return false;
+    }
+    outCipher.resize(static_cast<size_t>(len1 + len2));
+    return true;
+#endif
+}
+
+bool Aes256CbcDecrypt(const uint8_t key[32], const uint8_t iv[16], const uint8_t* cipher, size_t cipherLen, std::vector<uint8_t>& outPlain) {
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
+    if (!hAlg) return false;
+    BCRYPT_KEY_HANDLE hKey = NULL;
+    if (!NT_SUCCESS(BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, const_cast<PUCHAR>(key), 32, 0))) return false;
+    uint8_t ivQ[16];
+    memcpy(ivQ, iv, 16);
+    ULONG plainLen = 0;
+    NTSTATUS status = BCryptDecrypt(hKey, const_cast<PUCHAR>(cipher), static_cast<ULONG>(cipherLen), NULL, ivQ, 16, NULL, 0, &plainLen, BCRYPT_BLOCK_PADDING);
+    if (!NT_SUCCESS(status)) {
+        BCryptDestroyKey(hKey);
+        return false;
+    }
+    uint8_t ivD[16];
+    memcpy(ivD, iv, 16);
+    outPlain.resize(plainLen);
+    ULONG written = 0;
+    status = BCryptDecrypt(hKey, const_cast<PUCHAR>(cipher), static_cast<ULONG>(cipherLen), NULL, ivD, 16, outPlain.data(), plainLen, &written, BCRYPT_BLOCK_PADDING);
+    BCryptDestroyKey(hKey);
+    if (!NT_SUCCESS(status)) return false;
+    outPlain.resize(written);
+    return true;
+#else
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    outPlain.resize(cipherLen + 16);
+    int len1 = 0, len2 = 0;
+    bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key, iv) == 1 &&
+              EVP_DecryptUpdate(ctx, outPlain.data(), &len1, cipher, static_cast<int>(cipherLen)) == 1 &&
+              EVP_DecryptFinal_ex(ctx, outPlain.data() + len1, &len2) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) {
+        outPlain.clear();
+        return false;
+    }
+    outPlain.resize(static_cast<size_t>(len1 + len2));
+    return true;
+#endif
+}
+
+bool Pbkdf2Sha256(const std::string& password, const uint8_t* salt, size_t saltLen, uint32_t iterations, uint8_t* outKey, size_t outLen) {
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetHmacSha();
+    if (!hAlg) return false;
+    NTSTATUS status = BCryptDeriveKeyPBKDF2(
+        hAlg,
+        (PUCHAR)password.data(),
+        (ULONG)password.length(),
+        (PUCHAR)salt,
+        (ULONG)saltLen,
+        iterations,
+        outKey,
+        static_cast<ULONG>(outLen),
+        0
+    );
+    return NT_SUCCESS(status);
+#else
+    return PKCS5_PBKDF2_HMAC(
+        password.data(),
+        static_cast<int>(password.length()),
+        salt,
+        static_cast<int>(saltLen),
+        static_cast<int>(iterations),
+        EVP_sha256(),
+        static_cast<int>(outLen),
+        outKey
+    ) == 1;
+#endif
 }
 
 void ComputeChunkIV(const uint8_t salt[16], const uint8_t baseIV[16], uint64_t chunkIdx, uint8_t outIV[16]) {
@@ -108,28 +251,10 @@ std::string CryptoHash::BytesToHex(const uint8_t* data, size_t length) {
 }
 
 bool CryptoHash::ComputeSHA256Raw(const void* data, size_t size, uint8_t outDigest[32]) {
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetSha();
-    if (!hAlg) return false;
-
-    BCRYPT_HASH_HANDLE hHash = NULL;
-    NTSTATUS status = BCryptCreateHash(hAlg, &hHash, NULL, 0, NULL, 0, 0);
-    if (!NT_SUCCESS(status)) return false;
-
-    const uint8_t* ptr = static_cast<const uint8_t*>(data);
-    size_t offset = 0;
-    const size_t kMaxSlice = 0x20000000ULL; // 512 MiB chunks stay well inside ULONG
-    while (NT_SUCCESS(status) && offset < size && ptr != nullptr) {
-        ULONG step = static_cast<ULONG>(std::min<size_t>(kMaxSlice, size - offset));
-        status = BCryptHashData(hHash, (PUCHAR)(ptr + offset), step, 0);
-        offset += step;
-    }
-
-    if (NT_SUCCESS(status)) {
-        status = BCryptFinishHash(hHash, outDigest, 32, 0);
-    }
-
-    BCryptDestroyHash(hHash);
-    return NT_SUCCESS(status);
+    IncrementalSHA256 h;
+    if (!h.Init()) return false;
+    if (data && size > 0 && !h.Update(data, size)) return false;
+    return h.FinishRaw(outDigest);
 }
 
 std::string CryptoHash::ComputeSHA256(const void* data, size_t size) {
@@ -145,9 +270,9 @@ std::string CryptoHash::ComputeFileSHA256(const std::filesystem::path& filePath)
     IncrementalSHA256 hasher;
     if (!hasher.Init()) return "";
 
-    std::vector<uint8_t> buffer(512 * 1024); // 512 KB read buffer
+    std::vector<uint8_t> buffer(512 * 1024);
     while (file.good()) {
-        file.read(reinterpret_cast<char*>(buffer.data()), buffer.size());
+        file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
         std::streamsize bytesRead = file.gcount();
         if (bytesRead <= 0) break;
         if (!hasher.Update(buffer.data(), static_cast<size_t>(bytesRead))) return "";
@@ -160,22 +285,40 @@ CryptoHash::IncrementalSHA256::IncrementalSHA256() = default;
 
 CryptoHash::IncrementalSHA256::~IncrementalSHA256() {
     if (m_hashHandle) {
+#ifdef _WIN32
         BCryptDestroyHash(static_cast<BCRYPT_HASH_HANDLE>(m_hashHandle));
+#else
+        EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(m_hashHandle));
+#endif
         m_hashHandle = nullptr;
     }
 }
 
 bool CryptoHash::IncrementalSHA256::Init() {
     if (m_hashHandle) {
+#ifdef _WIN32
         BCryptDestroyHash(static_cast<BCRYPT_HASH_HANDLE>(m_hashHandle));
+#else
+        EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(m_hashHandle));
+#endif
         m_hashHandle = nullptr;
     }
     m_valid = false;
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetSha();
     if (!hAlg) return false;
     BCRYPT_HASH_HANDLE hHash = NULL;
     if (!NT_SUCCESS(BCryptCreateHash(hAlg, &hHash, NULL, 0, NULL, 0, 0))) return false;
     m_hashHandle = hHash;
+#else
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (!ctx) return false;
+    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) {
+        EVP_MD_CTX_free(ctx);
+        return false;
+    }
+    m_hashHandle = ctx;
+#endif
     m_valid = true;
     return true;
 }
@@ -183,6 +326,7 @@ bool CryptoHash::IncrementalSHA256::Init() {
 bool CryptoHash::IncrementalSHA256::Update(const void* data, size_t size) {
     if (!m_valid || !m_hashHandle) return false;
     if (!data || size == 0) return true;
+#ifdef _WIN32
     const uint8_t* ptr = static_cast<const uint8_t*>(data);
     size_t offset = 0;
     const size_t kMaxSlice = 0x20000000ULL;
@@ -195,15 +339,31 @@ bool CryptoHash::IncrementalSHA256::Update(const void* data, size_t size) {
         offset += step;
     }
     return true;
+#else
+    if (EVP_DigestUpdate(static_cast<EVP_MD_CTX*>(m_hashHandle), data, size) != 1) {
+        m_valid = false;
+        return false;
+    }
+    return true;
+#endif
 }
 
 bool CryptoHash::IncrementalSHA256::FinishRaw(uint8_t outDigest[32]) {
     if (!m_valid || !m_hashHandle) return false;
+#ifdef _WIN32
     NTSTATUS status = BCryptFinishHash(static_cast<BCRYPT_HASH_HANDLE>(m_hashHandle), outDigest, 32, 0);
     BCryptDestroyHash(static_cast<BCRYPT_HASH_HANDLE>(m_hashHandle));
     m_hashHandle = nullptr;
     m_valid = false;
     return NT_SUCCESS(status);
+#else
+    unsigned int outLen = 0;
+    int ok = EVP_DigestFinal_ex(static_cast<EVP_MD_CTX*>(m_hashHandle), outDigest, &outLen);
+    EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(m_hashHandle));
+    m_hashHandle = nullptr;
+    m_valid = false;
+    return ok == 1 && outLen == 32;
+#endif
 }
 
 std::string CryptoHash::IncrementalSHA256::FinishHex() {
@@ -213,21 +373,7 @@ std::string CryptoHash::IncrementalSHA256::FinishHex() {
 }
 
 bool CryptoHash::DeriveKeyAndIV(const std::string& password, const uint8_t* salt, size_t saltLen, uint8_t* outKey32, uint8_t* outIV16) {
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetHmacSha();
-    if (!hAlg) return false;
-
-    NTSTATUS status = BCryptDeriveKeyPBKDF2(
-        hAlg,
-        (PUCHAR)password.data(),
-        (ULONG)password.length(),
-        (PUCHAR)salt,
-        (ULONG)saltLen,
-        10000,
-        outKey32,
-        32,
-        0
-    );
-    if (!NT_SUCCESS(status)) return false;
+    if (!Pbkdf2Sha256(password, salt, saltLen, 10000, outKey32, 32)) return false;
 
     std::vector<uint8_t> ivInput;
     ivInput.reserve(32 + saltLen);
@@ -240,22 +386,8 @@ bool CryptoHash::DeriveKeyAndIV(const std::string& password, const uint8_t* salt
 }
 
 bool CryptoHash::DeriveV2Keys(const std::string& password, const uint8_t* salt, size_t saltLen, uint8_t outEncKey[32], uint8_t outMacKey[32], uint8_t outBaseIV[16]) {
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetHmacSha();
-    if (!hAlg) return false;
-
     uint8_t master[64]{};
-    NTSTATUS status = BCryptDeriveKeyPBKDF2(
-        hAlg,
-        (PUCHAR)password.data(),
-        (ULONG)password.length(),
-        (PUCHAR)salt,
-        (ULONG)saltLen,
-        10000,
-        master,
-        sizeof(master),
-        0
-    );
-    if (!NT_SUCCESS(status)) return false;
+    if (!Pbkdf2Sha256(password, salt, saltLen, 10000, master, sizeof(master))) return false;
 
     memcpy(outEncKey, master, 32);
     memcpy(outMacKey, master + 32, 32);
@@ -297,42 +429,23 @@ EncryptedFormat CryptoHash::DetectEncryptionFormat(const std::filesystem::path& 
 
 bool CryptoHash::EncryptAES256(const std::vector<uint8_t>& plaintext, const std::string& password, std::vector<uint8_t>& outCiphertext) {
     if (password.empty()) return false;
-    if (plaintext.size() > 0xFFFFFF00ULL) return false; // Legacy V1 is bounded by 32-bit ULONG
+    if (plaintext.size() > 0xFFFFFF00ULL) return false;
 
     uint8_t salt[16]{};
-    BCryptGenRandom(NULL, salt, sizeof(salt), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (!RandomBytes(salt, sizeof(salt))) return false;
 
     uint8_t key[32]{};
     uint8_t iv[16]{};
     if (!DeriveKeyAndIV(password, salt, sizeof(salt), key, iv)) return false;
 
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
-    if (!hAlg) return false;
-
-    BCRYPT_KEY_HANDLE hKey = NULL;
-    NTSTATUS status = BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, key, sizeof(key), 0);
-    if (!NT_SUCCESS(status)) return false;
-
-    ULONG cipherLen = 0;
-    status = BCryptEncrypt(hKey, (PUCHAR)plaintext.data(), (ULONG)plaintext.size(), NULL, iv, sizeof(iv), NULL, 0, &cipherLen, BCRYPT_BLOCK_PADDING);
-    if (!NT_SUCCESS(status)) {
-        BCryptDestroyKey(hKey);
-        return false;
-    }
-
-    uint8_t ivEncrypt[16];
-    memcpy(ivEncrypt, iv, 16);
-    std::vector<uint8_t> encrypted(cipherLen);
-    ULONG bytesWritten = 0;
-    status = BCryptEncrypt(hKey, (PUCHAR)plaintext.data(), (ULONG)plaintext.size(), NULL, ivEncrypt, sizeof(ivEncrypt), encrypted.data(), cipherLen, &bytesWritten, BCRYPT_BLOCK_PADDING);
-    BCryptDestroyKey(hKey);
-    if (!NT_SUCCESS(status)) return false;
+    std::vector<uint8_t> encrypted;
+    if (!Aes256CbcEncrypt(key, iv, plaintext.data(), plaintext.size(), encrypted)) return false;
 
     const char magic[16] = "PDCRYPT01\0\0\0\0\0\0";
     outCiphertext.clear();
     outCiphertext.insert(outCiphertext.end(), magic, magic + 16);
     outCiphertext.insert(outCiphertext.end(), salt, salt + 16);
-    outCiphertext.insert(outCiphertext.end(), encrypted.begin(), encrypted.begin() + bytesWritten);
+    outCiphertext.insert(outCiphertext.end(), encrypted.begin(), encrypted.end());
     return true;
 }
 
@@ -345,38 +458,13 @@ bool CryptoHash::DecryptAES256(const std::vector<uint8_t>& ciphertext, const std
 
     const uint8_t* salt = ciphertext.data() + 16;
     const uint8_t* cipherData = ciphertext.data() + 32;
-    ULONG cipherDataLen = static_cast<ULONG>(ciphertext.size() - 32);
+    size_t cipherDataLen = ciphertext.size() - 32;
 
     uint8_t key[32]{};
     uint8_t iv[16]{};
     if (!DeriveKeyAndIV(password, salt, 16, key, iv)) return false;
 
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
-    if (!hAlg) return false;
-
-    BCRYPT_KEY_HANDLE hKey = NULL;
-    NTSTATUS status = BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, key, sizeof(key), 0);
-    if (!NT_SUCCESS(status)) return false;
-
-    ULONG plainLen = 0;
-    uint8_t ivQuery[16];
-    memcpy(ivQuery, iv, 16);
-    status = BCryptDecrypt(hKey, (PUCHAR)cipherData, cipherDataLen, NULL, ivQuery, sizeof(ivQuery), NULL, 0, &plainLen, BCRYPT_BLOCK_PADDING);
-    if (!NT_SUCCESS(status)) {
-        BCryptDestroyKey(hKey);
-        return false;
-    }
-
-    uint8_t ivDecrypt[16];
-    memcpy(ivDecrypt, iv, 16);
-    outPlaintext.resize(plainLen);
-    ULONG bytesWritten = 0;
-    status = BCryptDecrypt(hKey, (PUCHAR)cipherData, cipherDataLen, NULL, ivDecrypt, sizeof(ivDecrypt), outPlaintext.data(), plainLen, &bytesWritten, BCRYPT_BLOCK_PADDING);
-    BCryptDestroyKey(hKey);
-    if (!NT_SUCCESS(status)) return false;
-
-    outPlaintext.resize(bytesWritten);
-    return true;
+    return Aes256CbcDecrypt(key, iv, cipherData, cipherDataLen, outPlaintext);
 }
 
 // =============================================================================
@@ -389,7 +477,6 @@ CryptoHash::CryptV2Writer::~CryptV2Writer() {
 
 bool CryptoHash::CryptV2Writer::Open(const std::filesystem::path& path, const std::string& password, uint32_t chunkSize) {
     if (password.empty() || chunkSize < 4096) return false;
-    // Align chunkSize to multiple of 16 bytes so full chunks always encrypt cleanly to chunkSize + 16
     chunkSize = (chunkSize + 15u) & ~15u;
 
     m_file.open(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
@@ -397,7 +484,10 @@ bool CryptoHash::CryptV2Writer::Open(const std::filesystem::path& path, const st
 
     memset(&m_hdr, 0, sizeof(m_hdr));
     memcpy(m_hdr.magic, "PDCRYPT02\0\0\0\0\0\0", 16);
-    BCryptGenRandom(NULL, m_hdr.salt, sizeof(m_hdr.salt), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (!RandomBytes(m_hdr.salt, sizeof(m_hdr.salt))) {
+        m_file.close();
+        return false;
+    }
     m_hdr.chunkSize = chunkSize;
     m_hdr.flags = 1;
     m_hdr.totalPlainSize = 0;
@@ -419,35 +509,18 @@ bool CryptoHash::CryptV2Writer::Open(const std::filesystem::path& path, const st
 }
 
 bool CryptoHash::CryptV2Writer::FlushChunk(uint64_t chunkIdx, const uint8_t* plain, size_t plainLen, uint64_t diskOffset) {
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
-    if (!hAlg) return false;
-    BCRYPT_KEY_HANDLE hKey = NULL;
-    if (!NT_SUCCESS(BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, m_encKey, sizeof(m_encKey), 0))) return false;
-
     uint8_t iv[16]{};
     ComputeChunkIV(m_hdr.salt, m_baseIV, chunkIdx, iv);
 
-    ULONG cipherLen = 0;
-    NTSTATUS status = BCryptEncrypt(hKey, (PUCHAR)plain, (ULONG)plainLen, NULL, iv, sizeof(iv), NULL, 0, &cipherLen, BCRYPT_BLOCK_PADDING);
-    if (!NT_SUCCESS(status)) {
-        BCryptDestroyKey(hKey);
-        return false;
-    }
-
-    uint8_t ivEnc[16];
-    memcpy(ivEnc, iv, 16);
-    std::vector<uint8_t> cipher(cipherLen);
-    ULONG written = 0;
-    status = BCryptEncrypt(hKey, (PUCHAR)plain, (ULONG)plainLen, NULL, ivEnc, sizeof(ivEnc), cipher.data(), cipherLen, &written, BCRYPT_BLOCK_PADDING);
-    BCryptDestroyKey(hKey);
-    if (!NT_SUCCESS(status)) return false;
+    std::vector<uint8_t> cipher;
+    if (!Aes256CbcEncrypt(m_encKey, iv, plain, plainLen, cipher)) return false;
 
     uint8_t tag[32]{};
-    if (!ComputeHmacSha256Raw(m_macKey, chunkIdx, cipher.data(), written, tag)) return false;
+    if (!ComputeHmacSha256Raw(m_macKey, chunkIdx, cipher.data(), cipher.size(), tag)) return false;
 
     m_file.seekp(static_cast<std::streamoff>(diskOffset), std::ios::beg);
     m_file.write(reinterpret_cast<const char*>(tag), 32);
-    m_file.write(reinterpret_cast<const char*>(cipher.data()), written);
+    m_file.write(reinterpret_cast<const char*>(cipher.data()), static_cast<std::streamsize>(cipher.size()));
     return m_file.good();
 }
 
@@ -486,7 +559,6 @@ bool CryptoHash::CryptV2Writer::PatchAtZero(const void* data, size_t size) {
     if (size > m_totalWritten) return false;
 
     if (m_chunkIndex == 0) {
-        // Chunk 0 hasn't been flushed yet
         if (size > m_chunkBuf.size()) return false;
         memcpy(m_chunkBuf.data(), data, size);
         return true;
@@ -547,7 +619,6 @@ bool CryptoHash::CryptV2Reader::Open(const std::filesystem::path& path, const st
         ? 1
         : ((m_hdr.totalPlainSize + m_hdr.chunkSize - 1) / m_hdr.chunkSize);
 
-    // Authenticate chunk 0 right away so bad password fails cleanly on Open()
     std::vector<uint8_t> firstPlain;
     if (!DecryptChunk(0, firstPlain)) {
         Close();
@@ -581,29 +652,16 @@ bool CryptoHash::CryptV2Reader::DecryptChunk(uint64_t chunkIdx, std::vector<uint
     if (m_file.gcount() != 32) return false;
 
     std::vector<uint8_t> cipher(cipherLen);
-    m_file.read(reinterpret_cast<char*>(cipher.data()), cipherLen);
+    m_file.read(reinterpret_cast<char*>(cipher.data()), static_cast<std::streamsize>(cipherLen));
     if (m_file.gcount() != (std::streamsize)cipherLen) return false;
 
     uint8_t calcTag[32]{};
     if (!ComputeHmacSha256Raw(m_macKey, chunkIdx, cipher.data(), cipher.size(), calcTag)) return false;
     if (!ConstantTimeEqual(storedTag, calcTag, 32)) return false;
 
-    BCRYPT_ALG_HANDLE hAlg = GetCngCache().GetAesCbc();
-    if (!hAlg) return false;
-    BCRYPT_KEY_HANDLE hKey = NULL;
-    if (!NT_SUCCESS(BCryptGenerateSymmetricKey(hAlg, &hKey, NULL, 0, m_encKey, sizeof(m_encKey), 0))) return false;
-
     uint8_t iv[16]{};
     ComputeChunkIV(m_hdr.salt, m_baseIV, chunkIdx, iv);
-
-    outPlain.resize(cipherLen);
-    ULONG plainWritten = 0;
-    NTSTATUS status = BCryptDecrypt(hKey, cipher.data(), (ULONG)cipherLen, NULL, iv, sizeof(iv), outPlain.data(), (ULONG)cipherLen, &plainWritten, BCRYPT_BLOCK_PADDING);
-    BCryptDestroyKey(hKey);
-    if (!NT_SUCCESS(status)) return false;
-
-    outPlain.resize(plainWritten);
-    return true;
+    return Aes256CbcDecrypt(m_encKey, iv, cipher.data(), cipher.size(), outPlain);
 }
 
 bool CryptoHash::CryptV2Reader::ReadAt(uint64_t plainOffset, size_t size, void* outBuf) {

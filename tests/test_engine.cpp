@@ -891,7 +891,11 @@ static void RunSealTests(const std::filesystem::path& testRoot) {
               "downloadUrl": "https://custom.example.org/install-pds",
               "websiteUrl": "https://custom.example.org",
               "supportEmail": "help@custom.example.org",
-              "notInstalledMessage": "Preserve Data Studio is not installed in this system. Install the software and try again later.",
+              "notInstalledTitle": "Preserve Data Studio",
+              "notInstalledMainInstruction": "Preserve Data Studio was not found on this system.",
+              "notInstalledMessage": "Preserve Data Studio is not installed in this system, only the software can restore this exclusive backup archive format. Please install the software and try again later.",
+              "downloadButtonLabel": "Install Software",
+              "notInstalledLaterButtonLabel": "Install and Backup Later",
               "notInstalledFooterLinkLabel": "Install Software / Download Link"
             })";
         }

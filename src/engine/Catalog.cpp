@@ -4,6 +4,7 @@
 #include "Compressor.hpp"
 #include "FormatFilter.hpp"
 #include "LzmaEngine.hpp"
+#include "PlatformCompat.hpp"
 #include "../../third_party/json/json.hpp"
 #include <algorithm>
 #include <atomic>
@@ -13,7 +14,11 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/statvfs.h>
+#endif
 
 using json = nlohmann::json;
 
@@ -24,24 +29,11 @@ std::atomic<bool> g_estimateCancelFlag{false};
 } // namespace
 
 std::string PathToUtf8(const std::filesystem::path& p) {
-    std::wstring w = p.wstring();
-    if (w.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.string();
-    std::string out(static_cast<size_t>(len), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &out[0], len, nullptr, nullptr);
-    return out;
+    return Platform::PathToUtf8String(p);
 }
 
 std::filesystem::path Utf8ToPath(const std::string& utf8) {
-    if (utf8.empty()) return {};
-    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (len <= 0) {
-        return std::filesystem::path(utf8);
-    }
-    std::wstring w(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), static_cast<int>(utf8.size()), &w[0], len);
-    return std::filesystem::path(w);
+    return Platform::Utf8StringToPath(utf8);
 }
 
 static bool MatchesPattern(const std::string& path, const std::string& pattern) {
@@ -401,7 +393,11 @@ std::string Catalog::GenerateBackupId() {
     auto now = std::chrono::system_clock::now();
     auto in_time_t = std::chrono::system_clock::to_time_t(now);
     std::tm bt{};
+#ifdef _WIN32
     localtime_s(&bt, &in_time_t);
+#else
+    localtime_r(&in_time_t, &bt);
+#endif
 
     std::random_device rd;
     std::mt19937 gen(rd());
@@ -416,7 +412,11 @@ std::string Catalog::GetCurrentTimestampIso() {
     auto now = std::chrono::system_clock::now();
     auto in_time_t = std::chrono::system_clock::to_time_t(now);
     std::tm bt{};
+#ifdef _WIN32
     gmtime_s(&bt, &in_time_t);
+#else
+    gmtime_r(&in_time_t, &bt);
+#endif
 
     std::ostringstream oss;
     oss << std::put_time(&bt, "%Y-%m-%dT%H:%M:%SZ");
@@ -473,14 +473,6 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
     const bool multipleRoots = cfg.sourcePaths.size() > 1;
     std::vector<std::string> lowerExcludes = cfg.excludePatterns;
 
-    auto filetimeToUnix = [](const FILETIME& ft) -> int64_t {
-        ULARGE_INTEGER ull{};
-        ull.LowPart = ft.dwLowDateTime;
-        ull.HighPart = ft.dwHighDateTime;
-        if (ull.QuadPart < 116444736000000000ULL) return 0;
-        return static_cast<int64_t>((ull.QuadPart - 116444736000000000ULL) / 10000000ULL);
-    };
-
     auto considerFile = [&](const std::wstring& fullW, const std::string& relStr, uint64_t fSize, int64_t modTime) {
         if (IsExcluded(relStr, lowerExcludes)) return;
         rep.totalFiles++;
@@ -514,6 +506,15 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
         } else if (cat != DataTypeCategory::AlreadyCompressed && fSize >= 1024 && (rep.deltaFiles % 97 == 0)) {
             samplePool[rep.deltaFiles % 24] = {fullW, fSize, cat};
         }
+    };
+
+#ifdef _WIN32
+    auto filetimeToUnix = [](const FILETIME& ft) -> int64_t {
+        ULARGE_INTEGER ull{};
+        ull.LowPart = ft.dwLowDateTime;
+        ull.HighPart = ft.dwHighDateTime;
+        if (ull.QuadPart < 116444736000000000ULL) return 0;
+        return static_cast<int64_t>((ull.QuadPart - 116444736000000000ULL) / 10000000ULL);
     };
 
     struct WalkDir {
@@ -625,6 +626,57 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
 
         FindClose(hFind);
     }
+#else
+    for (const auto& root : cfg.sourcePaths) {
+        if (g_estimateCancelFlag.load(std::memory_order_relaxed)) {
+            rep.cancelled = true;
+            return rep;
+        }
+        std::error_code ec;
+        if (!std::filesystem::exists(root, ec)) continue;
+        if (std::filesystem::is_regular_file(root, ec)) {
+            uint64_t fSize = std::filesystem::file_size(root, ec);
+            auto ftime = std::filesystem::last_write_time(root, ec);
+            auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now() + (ftime - std::filesystem::file_time_type::clock::now()));
+            considerFile(Platform::Utf8ToWide(root.string()), PathToUtf8(root.filename()), fSize, sctp.time_since_epoch().count());
+            continue;
+        }
+        if (!std::filesystem::is_directory(root, ec)) continue;
+        std::string rootPrefix = multipleRoots ? PathToUtf8(root.filename()) : "";
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied, ec), end;
+        for (; it != end; it.increment(ec)) {
+            if (ec) { ec.clear(); continue; }
+            if (g_estimateCancelFlag.load(std::memory_order_relaxed)) {
+                rep.cancelled = true;
+                return rep;
+            }
+            const auto& entry = *it;
+            if (entry.is_symlink(ec)) {
+                if (entry.is_directory(ec)) it.disable_recursion_pending();
+                continue;
+            }
+            std::filesystem::path relP = std::filesystem::relative(entry.path(), root, ec);
+            if (ec) { ec.clear(); continue; }
+            std::string relStr = rootPrefix.empty() ? PathToUtf8(relP) : (rootPrefix + "/" + PathToUtf8(relP));
+            std::replace(relStr.begin(), relStr.end(), '\\', '/');
+            if (entry.is_directory(ec)) {
+                if (IsExcluded(relStr, lowerExcludes)) {
+                    it.disable_recursion_pending();
+                } else {
+                    rep.totalFolders++;
+                }
+            } else if (entry.is_regular_file(ec)) {
+                uint64_t fSize = entry.file_size(ec);
+                auto ftime = entry.last_write_time(ec);
+                auto sctp = std::chrono::time_point_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now() + (ftime - std::filesystem::file_time_type::clock::now()));
+                considerFile(Platform::Utf8ToWide(entry.path().string()), relStr, fSize, sctp.time_since_epoch().count());
+            }
+        }
+    }
+#endif
 
     // Micro-sampling & empirical CPU benchmark on actual dataset slices
     // Concatenates up to ~192 KiB sorted by category to measure cross-file solid compression ratio AND CPU speed
@@ -647,6 +699,7 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
             return rep;
         }
         if (solidSampleBuf.size() >= 196608) break;
+#ifdef _WIN32
         HANDLE hF = CreateFileW(sc.fullPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hF == INVALID_HANDLE_VALUE) continue;
         DWORD maxSlice = static_cast<DWORD>(std::min<uint64_t>(sc.size, 12288ULL));
@@ -656,6 +709,16 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
         BOOL rOk = ReadFile(hF, chunkTmp.data(), toRead, &got, nullptr);
         CloseHandle(hF);
         if (!rOk || got < 128) continue;
+#else
+        std::ifstream f(Platform::WideToUtf8(sc.fullPath), std::ios::binary);
+        if (!f.is_open()) continue;
+        size_t maxSlice = static_cast<size_t>(std::min<uint64_t>(sc.size, 12288ULL));
+        size_t remain = 196608 - solidSampleBuf.size();
+        size_t toRead = std::min(maxSlice, remain);
+        f.read(reinterpret_cast<char*>(chunkTmp.data()), static_cast<std::streamsize>(toRead));
+        size_t got = static_cast<size_t>(f.gcount());
+        if (got < 128) continue;
+#endif
 
         solidSampleBuf.insert(solidSampleBuf.end(), chunkTmp.data(), chunkTmp.data() + got);
         sampleRawTotal += got;
@@ -742,11 +805,19 @@ Catalog::BackupEstimateReport Catalog::EstimateBackup(const BackupEstimateConfig
             rootProbe = p;
         }
         if (!rootProbe.empty()) {
+#ifdef _WIN32
             ULARGE_INTEGER freeBytes{};
             if (GetDiskFreeSpaceExW(rootProbe.c_str(), &freeBytes, nullptr, nullptr)) {
                 rep.destFreeBytes = freeBytes.QuadPart;
                 rep.destSpaceKnown = true;
             }
+#else
+            struct statvfs vfs{};
+            if (::statvfs(rootProbe.c_str(), &vfs) == 0) {
+                rep.destFreeBytes = static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize);
+                rep.destSpaceKnown = true;
+            }
+#endif
         }
     }
 

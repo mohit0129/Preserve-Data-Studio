@@ -14,6 +14,7 @@ import 'package:preserve_data_studio/ui/top_app_bar.dart';
 import 'package:preserve_data_studio/ui/views/backup_wizard_view.dart';
 import 'package:preserve_data_studio/ui/views/dashboard_view.dart';
 import 'package:preserve_data_studio/ui/views/health_check_view.dart';
+import 'package:preserve_data_studio/ui/views/history_view.dart';
 import 'package:preserve_data_studio/ui/views/other_tools_view.dart';
 import 'package:preserve_data_studio/ui/views/profiles_view.dart';
 import 'package:preserve_data_studio/ui/views/restore_studio_view.dart';
@@ -57,11 +58,16 @@ class _TestAppController extends AppController {
   }
 
   @override
-  void setDefaultArchiveOpenDirectory(String dir) {
-    if (dir.trim().isEmpty) return;
-    settings.defaultArchiveOpenDirectory = dir.trim();
-    lastSavedOpenDir = settings.defaultArchiveOpenDirectory;
-    notifyListeners();
+  void setDefaultArchiveOpenDirectory(
+    String dir, {
+    bool allowEmpty = false,
+    bool notify = true,
+  }) {
+    final cleaned = dir.trim();
+    if (!allowEmpty && cleaned.isEmpty) return;
+    settings.defaultArchiveOpenDirectory = cleaned;
+    lastSavedOpenDir = cleaned;
+    if (notify) notifyListeners();
   }
 
   @override
@@ -637,10 +643,17 @@ void main() {
       MaterialApp(
         theme: ctrl.palette.toMaterialTheme(),
         home: Scaffold(
-          body: Column(
+          body: Row(
             children: [
-              TopAppBarWidget(controller: ctrl),
-              Expanded(child: SettingsView(controller: ctrl)),
+              SidebarWidget(controller: ctrl),
+              Expanded(
+                child: Column(
+                  children: [
+                    TopAppBarWidget(controller: ctrl),
+                    Expanded(child: SettingsView(controller: ctrl)),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -650,25 +663,79 @@ void main() {
 
     expect(find.text('Preserve Data Studio Custom V9.9'), findsOneWidget);
     expect(find.text('Preview Prompt'), findsOneWidget);
-
-    await tester.tap(find.text('Support, Updates & Diagnostics'));
+    // Support, Updates & Diagnostics was moved out of Settings into Sidebar > About popup
+    expect(find.text('Support, Updates & Diagnostics'), findsNothing);
+    // Filler design tokens & redundant banner removed from redesigned SettingsView
+    expect(find.text('Typography & Visual Design Tokens'), findsNothing);
+    expect(find.byKey(const Key('settings_archive_open_field')), findsOneWidget);
+    expect(find.byKey(const Key('settings_verify_switch')), findsOneWidget);
+    expect(find.byKey(const Key('settings_sound_switch')), findsOneWidget);
+    // Toggling verify switch updates both settings and active Restore Studio state
+    ctrl.updatePerformanceSettings(verifyHash: false);
+    expect(ctrl.settings.verifyChecksumsAfterRestore, isFalse);
+    expect(ctrl.restoreVerifyHash, isFalse);
+    ctrl.updatePerformanceSettings(verifyHash: true);
+    expect(ctrl.restoreVerifyHash, isTrue);
+    // Clearing archive open folder resets it back to default
+    ctrl.setDefaultArchiveOpenDirectory('C:\\CustomVault');
+    expect(ctrl.settings.defaultArchiveOpenDirectory, 'C:\\CustomVault');
+    await tester.tap(find.text('Clear'));
     await tester.pumpAndSettle();
+    expect(ctrl.settings.defaultArchiveOpenDirectory, '');
+
+    // Open Settings & Preferences popup on top app bar (Bug Report & About moved here)
+    expect(find.byKey(const Key('sidebar_about_btn')), findsNothing);
+    expect(find.byKey(const Key('sidebar_bug_report_btn')), findsNothing);
+    await tester.tap(find.byTooltip('Settings & Preferences'));
+    await tester.pumpAndSettle();
+    expect(find.text('Theme Appearance:'), findsNothing);
+    expect(find.text('Software Updates:'), findsNothing);
+    expect(find.text('Language / Idioma:'), findsNothing);
+    await tester.tap(find.byKey(const Key('topbar_about_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('about_popup_dialog')), findsOneWidget);
 
     expect(find.text('desk@custom-site.example'), findsOneWidget);
     expect(find.text('https://custom-site.example/home'), findsOneWidget);
     expect(find.text('https://custom-site.example/download-installer'),
         findsOneWidget);
-    expect(find.text('https://custom-site.example/docs'), findsOneWidget);
-    expect(find.text('https://github.com/custom/pds'), findsOneWidget);
+    expect(find.text('App Info, Help & Terms (Direct from GitHub)'),
+        findsNothing);
+    expect(find.text('PC Name'), findsOneWidget);
+    expect(find.text('OS Version'), findsOneWidget);
+    expect(find.text('Stable Release (Recommended)'), findsOneWidget);
 
     await tester.ensureVisible(find.text('Visit Website'));
     await tester.tap(find.text('Visit Website'));
     await tester.pumpAndSettle();
     expect(ctrl.openedTargets, contains('https://custom-site.example/home'));
+    await tester.tap(find.byKey(const Key('about_close_btn')));
+    await tester.pumpAndSettle();
+
+    // Verify Bug Report popup opens from Settings & Preferences on top bar
+    await tester.tap(find.byTooltip('Settings & Preferences'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('topbar_bug_report_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Report a Bug (GitHub Issues)'), findsOneWidget);
+    expect(find.byKey(const Key('bug_report_title_field')), findsOneWidget);
+    expect(find.byKey(const Key('bug_report_desc_field')), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Editing a Settings path and unmounting SettingsView must flush safely without dispose errors
+    await tester.enterText(
+      find.byKey(const Key('settings_archive_open_field')),
+      r'C:\FlushedOnDispose',
+    );
+    await tester.pump();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pumpAndSettle();
+    expect(ctrl.settings.defaultArchiveOpenDirectory, r'C:\FlushedOnDispose');
   });
 
   testWidgets(
-      'Sidebar Other Tools tab opens Common Tools grid with all 14 functional tool dialogs',
+      'Sidebar Other Tools tab opens Common Tools grid with 13 tool dialogs (no View Logs)',
       (WidgetTester tester) async {
     final ctrl = _TestAppController();
     ctrl.connectedDrives = const [
@@ -733,11 +800,11 @@ void main() {
       'Repair VSS',
       'Repair WMI',
       'PXE Server',
-      'View Logs',
     ];
     for (final name in expectedTools) {
       expect(find.text(name), findsOneWidget);
     }
+    expect(find.text('View Logs'), findsNothing);
 
     const expectedDialogs = <(String, String)>[
       ('other_tool_emergencyDisk', 'Emergency Disk & Rescue Media Builder'),
@@ -754,7 +821,6 @@ void main() {
       ('other_tool_repairWmi',
           'Repair Windows Management Instrumentation (WMI)'),
       ('other_tool_pxeServer', 'PXE Network Boot Server (TFTP + ProxyDHCP)'),
-      ('other_tool_viewLogs', 'System & Operations Log Viewer'),
     ];
     for (final (keyName, headingText) in expectedDialogs) {
       final tile = find.byKey(Key(keyName));
@@ -945,6 +1011,12 @@ void main() {
     expect(GitHubUpdater.compareVersions('v4.6.0', 'v4.5.0'), greaterThan(0));
     expect(GitHubUpdater.compareVersions('v4.5.0', 'v4.5.0'), 0);
     expect(GitHubUpdater.compareVersions('v4.4.9', 'v4.5.0'), lessThan(0));
+    expect(GitHubUpdater.compareVersions('v1.3.0', 'v1.3.0-beta.1'),
+        greaterThan(0));
+    expect(GitHubUpdater.compareVersions('v1.3.0-beta.2', 'v1.3.0-beta.1'),
+        greaterThan(0));
+    expect(GitHubUpdater.compareVersions('v1.3.0-beta.1', 'v1.3.0-alpha.1'),
+        greaterThan(0));
 
     final picked = GitHubUpdater.selectWindowsAsset([
       {
@@ -958,6 +1030,20 @@ void main() {
       },
     ]);
     expect(picked?['name'], 'PreserveDataStudio-v4.6.0-windows-x64.zip');
+
+    final prefersExe = GitHubUpdater.selectWindowsAsset([
+      {
+        'name': 'PreserveDataStudio-v4.6.0-windows-x64.zip',
+        'browser_download_url':
+            'https://example.com/PreserveDataStudio-v4.6.0-windows-x64.zip',
+      },
+      {
+        'name': 'PreserveDataStudio-v4.6.0-Setup.exe',
+        'browser_download_url':
+            'https://example.com/PreserveDataStudio-v4.6.0-Setup.exe',
+      },
+    ]);
+    expect(prefersExe?['name'], 'PreserveDataStudio-v4.6.0-Setup.exe');
   });
 
   testWidgets('Sidebar opens Help Guide and Terms of Use dialogs cleanly',
@@ -1297,5 +1383,85 @@ void main() {
     await tester.tap(find.text('No'));
     await tester.pumpAndSettle();
     expect(find.text('Rebuild MBR / Repair Boot Sector?'), findsNothing);
+  });
+
+  testWidgets(
+      'HistoryView filters by status/operation type and formats readable timestamps',
+      (WidgetTester tester) async {
+    expect(formatReadableTimestamp('2026-12-23T10:15:00Z'), contains('Dec 23, 2026'));
+
+    final ctrl = _TestAppController();
+    ctrl.activityEvents = const [
+      ActivityEventData(
+        timestampIso: '2026-12-23T10:15:00Z',
+        operationType: 'Backup (Full)',
+        profileName: 'Daily Backup',
+        archivePath: r'D:\a.pdi',
+        totalFiles: 10,
+        originalBytes: 2048,
+        compressedBytes: 1024,
+        durationMs: 120,
+        isSuccess: true,
+        details: 'OK',
+      ),
+      ActivityEventData(
+        timestampIso: '2026-12-23T11:00:00Z',
+        operationType: 'Restore',
+        profileName: 'Restore Job',
+        archivePath: r'D:\a.pdi',
+        totalFiles: 5,
+        originalBytes: 1024,
+        compressedBytes: 512,
+        durationMs: 80,
+        isSuccess: false,
+        details: 'Cancelled by user',
+      ),
+      ActivityEventData(
+        timestampIso: '2026-12-23T12:00:00Z',
+        operationType: 'System Backup',
+        profileName: 'OS Image',
+        archivePath: r'D:\sys.pdi',
+        totalFiles: 3,
+        originalBytes: 4096,
+        compressedBytes: 2048,
+        durationMs: 300,
+        isSuccess: false,
+        details: 'Disk full',
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ctrl.palette.toMaterialTheme(),
+        home: Scaffold(body: HistoryView(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Showing 3 of 3'), findsOneWidget);
+    expect(find.text('CANCELLED'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('history_status_filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancelled').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 1 of 3'), findsOneWidget);
+    expect(find.text('Restore Job'), findsOneWidget);
+    expect(find.text('OS Image'), findsNothing);
+
+    await tester.tap(find.text('Reset Filters'));
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 3 of 3'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('history_op_filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Backup').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Showing 2 of 3'), findsOneWidget);
+    expect(find.text('Restore Job'), findsNothing);
   });
 }

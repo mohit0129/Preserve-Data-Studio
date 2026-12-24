@@ -13,8 +13,8 @@ param(
     [string]$Version = "",
     [ValidateSet("Release", "Debug", "RelWithDebInfo", "MinSizeRel")]
     [string]$Configuration = "Release",
-    [string]$BuildDir = "build",
-    [string]$DistDir = "dist",
+    [string]$BuildDir = "build/windows",
+    [string]$DistDir = "dist/windows",
     [switch]$SkipTests,
     [switch]$Clean
 )
@@ -130,7 +130,12 @@ try {
     New-Item -ItemType Directory -Path $distFull -Force | Out-Null
 
     Write-Host ""
-    Write-Host "[1/5] Configuring & building C++ engine & test suite ($Configuration)..."
+    Write-Host "[1/5] Syncing ExtData & building C++ engine test suite ($Configuration)..."
+    $syncScript = [System.IO.Path]::Combine($RepoRoot, "scripts", "sync_extdata.ps1")
+    if (Test-Path $syncScript) {
+        & $syncScript
+        if ($LASTEXITCODE -ne 0) { throw "sync_extdata.ps1 failed" }
+    }
     Invoke-Checked -FilePath $cmakeExe -Arguments @("-S", $RepoRoot, "-B", $buildFull, "-A", "x64", "-DBUILD_IMGUI_APP=OFF") -FailureMessage "CMake configuration failed"
     Invoke-Checked -FilePath $cmakeExe -Arguments @("--build", $buildFull, "--config", $Configuration, "--target", "test_engine", "--parallel") -FailureMessage "CMake test_engine build failed"
 
@@ -184,47 +189,42 @@ try {
     $resolvedVersion = Resolve-ReleaseVersion -RequestedVersion $Version
     $safeVersion = ($resolvedVersion -replace '[^A-Za-z0-9._-]', '-')
 
-    $stageName = "PreserveDataStudio-$safeVersion-windows-x64"
-    $stageRoot = Join-Path $distFull "_stage"
-    $stageBin  = Join-Path $stageRoot "bin"
-    New-Item -ItemType Directory -Path $stageBin -Force | Out-Null
+    # Build ONLY the standalone Windows Setup Installer (.exe) into dist/
+    $installerScript = [System.IO.Path]::Combine($RepoRoot, "scripts", "build_installer.ps1")
+    if (-not (Test-Path $installerScript)) {
+        throw "Missing installer build script: $installerScript"
+    }
 
-    Copy-Item -Path $builtExe -Destination (Join-Path $stageBin "PreserveDataStudio.exe") -Force
-    Copy-Item -Path $builtDll -Destination (Join-Path $stageBin "preserve_engine.dll") -Force
+    Write-Host ""
+    Write-Host "[+] Building standalone Setup Installer (.exe)..."
+    $tmpBin = Join-Path $distFull "_installer_bin"
+    if (Test-Path $tmpBin) { Remove-Item -Recurse -Force $tmpBin }
+    New-Item -ItemType Directory -Path $tmpBin -Force | Out-Null
+    Copy-Item -Path $builtExe -Destination (Join-Path $tmpBin "PreserveDataStudio.exe") -Force
+    Copy-Item -Path $builtDll -Destination (Join-Path $tmpBin "preserve_engine.dll") -Force
     $builtGuard = [System.IO.Path]::Combine($releaseOutDir, "PreserveDataGuard.exe")
-    if (Test-Path $builtGuard) {
-        Copy-Item -Path $builtGuard -Destination (Join-Path $stageBin "PreserveDataGuard.exe") -Force
-    }
-    $appInfoSrc = Join-Path $RepoRoot "app_info"
-    $extDataSrc = Join-Path $appInfoSrc "ExtData.json"
-    if (-not (Test-Path $extDataSrc)) {
-        $extDataSrc = Join-Path $RepoRoot "ExtData.json"
-    }
-    if (Test-Path $appInfoSrc) {
-        Copy-Item -Path $appInfoSrc -Destination (Join-Path $stageBin "app_info") -Recurse -Force
-        Copy-Item -Path $appInfoSrc -Destination (Join-Path $stageRoot "app_info") -Recurse -Force
-    }
-    if (Test-Path $extDataSrc) {
-        Copy-Item -Path $extDataSrc -Destination (Join-Path $stageBin "ExtData.json") -Force
-        Copy-Item -Path $extDataSrc -Destination (Join-Path $stageRoot "ExtData.json") -Force
-    }
-    Copy-Item -Path $flutterDll -Destination (Join-Path $stageBin "flutter_windows.dll") -Force
-    Copy-Item -Path $dataDir -Destination (Join-Path $stageBin "data") -Recurse -Force
-    Copy-Item -Path (Join-Path $RepoRoot "resources") -Destination (Join-Path $stageRoot "resources") -Recurse -Force
-    Copy-Item -Path (Join-Path $RepoRoot "register_association.bat") -Destination (Join-Path $stageRoot "register_association.bat") -Force
-    Copy-Item -Path (Join-Path $RepoRoot "README.md") -Destination (Join-Path $stageRoot "README.md") -Force
+    if (Test-Path $builtGuard) { Copy-Item -Path $builtGuard -Destination (Join-Path $tmpBin "PreserveDataGuard.exe") -Force }
+    $builtDaemon = [System.IO.Path]::Combine($releaseOutDir, "PreserveDataEngine.exe")
+    if (Test-Path $builtDaemon) { Copy-Item -Path $builtDaemon -Destination (Join-Path $tmpBin "PreserveDataEngine.exe") -Force }
+    Copy-Item -Path $flutterDll -Destination (Join-Path $tmpBin "flutter_windows.dll") -Force
+    Copy-Item -Path $dataDir -Destination (Join-Path $tmpBin "data") -Recurse -Force
 
-    $zipPath = Join-Path $distFull "$stageName.zip"
-    Compress-Archive -Path (Join-Path $stageRoot "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
-    Remove-Item -Path $stageRoot -Recurse -Force
+    & $installerScript -BinDir $tmpBin -BuildDir $buildFull -DistDir $distFull
+    if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 failed" }
+    Remove-Item -Recurse -Force $tmpBin -ErrorAction SilentlyContinue
 
-    $shaLines = @()
-    $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $leaf = Split-Path -Leaf $zipPath
-    $shaLines += "$hash  $leaf"
+    $setupExeItem = Get-ChildItem -Path $distFull -Filter "*-Setup.exe" | Select-Object -First 1
+    if (-not $setupExeItem) {
+        throw "Installer EXE was not generated in $distFull"
+    }
 
+    $setupHash = (Get-FileHash -Path $setupExeItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $shaLines = @("$setupHash  $($setupExeItem.Name)")
     $shaPath = Join-Path $distFull "SHA256SUMS.txt"
     [System.IO.File]::WriteAllLines($shaPath, $shaLines, [System.Text.UTF8Encoding]::new($false))
+    Remove-Item -Path (Join-Path $distFull "SETUP_SHA256.txt") -Force -ErrorAction SilentlyContinue
+
+    $stageName = $setupExeItem.Name
 
     Write-Host ""
     Write-Host "========================================================"

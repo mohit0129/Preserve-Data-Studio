@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../l10n/localization.dart';
 import '../models/engine_models.dart';
 import '../services/engine_ffi.dart';
@@ -126,7 +127,7 @@ class AppController extends ChangeNotifier {
 
     // Fast path: hydrate instantly (< 2 ms) from the warm background C++ engine daemon if running
     var hydratedFromDaemon = false;
-    final snap = _engine.daemonRequest(const {'cmd': 'get_snapshot'}, timeoutMs: 120);
+    final snap = _engine.daemonRequest(const {'cmd': 'get_snapshot'}, timeoutMs: 60);
     if (snap['ok'] == true) {
       hydratedFromDaemon = true;
       if (snap['systemInfo'] is Map<String, dynamic>) {
@@ -169,8 +170,12 @@ class AppController extends ChangeNotifier {
     _engine.initialize(workingDir: exeDir);
     _engineInitialized = true;
 
-    hwnd = await WindowService.getHwnd();
-    isMaximized = await WindowService.isMaximized();
+    final winState = await Future.wait<Object>([
+      WindowService.getHwnd(),
+      WindowService.isMaximized(),
+    ]);
+    hwnd = winState[0] as int;
+    isMaximized = winState[1] as bool;
 
     WindowService.registerHandlers(onStorageChanged: () {
       rescanConnectedStorage();
@@ -187,12 +192,15 @@ class AppController extends ChangeNotifier {
     }
 
     Localization.instance.setLanguage(settings.languageCode);
-    await WindowService.setThemeDark(!palette.isLight);
+    unawaited(WindowService.setThemeDark(!palette.isLight));
 
     wizardDestDir = settings.defaultDestinationDirectory;
     restoreDestDir = settings.defaultDestinationDirectory;
     wizardCompression = settings.defaultCompressionLevel.clamp(0, 4);
     restoreVerifyHash = settings.verifyChecksumsAfterRestore;
+
+    // Emit hydrated UI state immediately so the first frame paints well under 2 seconds.
+    notifyListeners();
 
     // Ensure background C++ core engine stays warm for instant next startup & background schedules
     if (settings.runEngineInBackground && !hydratedFromDaemon) {
@@ -343,6 +351,9 @@ class AppController extends ChangeNotifier {
     if (prog.callbackReady && !_notifiedCompletion) {
       _notifiedCompletion = true;
       showToast(prog.callbackMessage, isError: !prog.callbackSuccess);
+      if (settings.enableSoundNotifications) {
+        unawaited(SystemSound.play(SystemSoundType.alert));
+      }
       refreshActivityAndProfiles();
     }
 
@@ -414,28 +425,42 @@ class AppController extends ChangeNotifier {
           ? settings.defaultArchiveOpenDirectory
           : settings.defaultDestinationDirectory;
 
-  void setDefaultArchiveOpenDirectory(String dir) {
-    if (dir.trim().isEmpty) return;
-    settings.defaultArchiveOpenDirectory = dir.trim();
+  void setDefaultArchiveOpenDirectory(
+    String dir, {
+    bool allowEmpty = false,
+    bool notify = true,
+  }) {
+    final cleaned = dir.trim();
+    if (!allowEmpty && cleaned.isEmpty) return;
+    settings.defaultArchiveOpenDirectory = cleaned;
     _engine.saveSettings(settings);
-    showToast(
-        'Default opening folder for Restore & Health Check set to: ${settings.defaultArchiveOpenDirectory}');
-    notifyListeners();
+    if (notify) {
+      showToast(cleaned.isEmpty
+          ? 'Archive open folder reset to match default backup folder.'
+          : 'Default opening folder for Restore & Health Check set to: $cleaned');
+      notifyListeners();
+    }
   }
 
-  void setDefaultDestination(String dir, {bool toast = false}) {
+  void setDefaultDestination(
+    String dir, {
+    bool toast = false,
+    bool notify = true,
+  }) {
     if (dir.isEmpty) return;
     settings.defaultDestinationDirectory = dir;
     wizardDestDir = dir;
     restoreDestDir = dir;
     _engine.saveSettings(settings);
-    if (toast) {
-      showToast('Default destination directory updated and saved!');
+    if (notify) {
+      if (toast) {
+        showToast('Default destination directory updated and saved!');
+      }
+      if (wizardShowEstimate) {
+        scheduleBackupEstimate();
+      }
+      notifyListeners();
     }
-    if (wizardShowEstimate) {
-      scheduleBackupEstimate();
-    }
-    notifyListeners();
   }
 
   void setWizardShowEstimate(bool enabled) {
@@ -554,6 +579,7 @@ class AppController extends ChangeNotifier {
   }) {
     if (verifyHash != null) {
       settings.verifyChecksumsAfterRestore = verifyHash;
+      restoreVerifyHash = verifyHash;
     }
     if (sound != null) {
       settings.enableSoundNotifications = sound;
@@ -658,7 +684,13 @@ class AppController extends ChangeNotifier {
   }
 
   void updateUpdateSettings({int? channel, bool? autoCheck}) {
-    if (channel != null) settings.updateChannel = channel;
+    if (channel != null) {
+      final normalized = channel == 1 ? 1 : 0;
+      if (settings.updateChannel != normalized) {
+        settings.updateChannel = normalized;
+        updateStatusMessage = '';
+      }
+    }
     if (autoCheck != null) settings.autoCheckUpdatesOnStartup = autoCheck;
     _engine.saveSettings(settings);
     notifyListeners();
@@ -736,7 +768,7 @@ class AppController extends ChangeNotifier {
 
   void openExtDataFile() {
     openPathOrUrl(
-      'https://github.com/mohit0129/Preserve-Data-Studio/blob/main/app_info/ExtData.json',
+      '${extData.githubUrl}/blob/main/app_info/ExtData.json',
     );
   }
 

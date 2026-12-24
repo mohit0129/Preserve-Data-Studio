@@ -216,52 +216,57 @@ class _BackupWizardViewState extends State<BackupWizardView> {
           accentColor: pal.accent,
           pal: pal,
         ),
+        const SizedBox(height: 12),
         Expanded(
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 980),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: BackupModeCard(
-                      key: const Key('backup_mode_system'),
-                      icon: Icons.laptop_windows_rounded,
-                      title: l10n.tr('WIZ_MODE_SYS'),
-                      subtitle: l10n.tr('WIZ_MODE_SYS_SUB'),
-                      selected: false,
-                      accentColor: pal.accent,
-                      pal: pal,
-                      recommended: true,
-                      onTap: () => _selectMode(_BackupWizardMode.system),
+            child: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: BackupModeCard(
+                        key: const Key('backup_mode_system'),
+                        icon: Icons.laptop_windows_rounded,
+                        title: l10n.tr('WIZ_MODE_SYS'),
+                        subtitle: l10n.tr('WIZ_MODE_SYS_SUB'),
+                        selected: false,
+                        accentColor: pal.accent,
+                        pal: pal,
+                        recommended: true,
+                        onTap: () => _selectMode(_BackupWizardMode.system),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: BackupModeCard(
-                      key: const Key('backup_mode_disk'),
-                      icon: Icons.storage_rounded,
-                      title: l10n.tr('WIZ_MODE_DISK'),
-                      subtitle: l10n.tr('WIZ_MODE_DISK_SUB'),
-                      selected: false,
-                      accentColor: pal.brandTeal,
-                      pal: pal,
-                      onTap: () => _selectMode(_BackupWizardMode.diskPartition),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: BackupModeCard(
+                        key: const Key('backup_mode_disk'),
+                        icon: Icons.storage_rounded,
+                        title: l10n.tr('WIZ_MODE_DISK'),
+                        subtitle: l10n.tr('WIZ_MODE_DISK_SUB'),
+                        selected: false,
+                        accentColor: pal.brandTeal,
+                        pal: pal,
+                        onTap: () =>
+                            _selectMode(_BackupWizardMode.diskPartition),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: BackupModeCard(
-                      key: const Key('backup_mode_file'),
-                      icon: Icons.folder_copy_rounded,
-                      title: l10n.tr('WIZ_MODE_FILE'),
-                      subtitle: l10n.tr('WIZ_MODE_FILE_SUB'),
-                      selected: false,
-                      accentColor: pal.success,
-                      pal: pal,
-                      onTap: () => _selectMode(_BackupWizardMode.file),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: BackupModeCard(
+                        key: const Key('backup_mode_file'),
+                        icon: Icons.folder_copy_rounded,
+                        title: l10n.tr('WIZ_MODE_FILE'),
+                        subtitle: l10n.tr('WIZ_MODE_FILE_SUB'),
+                        selected: false,
+                        accentColor: pal.success,
+                        pal: pal,
+                        onTap: () => _selectMode(_BackupWizardMode.file),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -302,7 +307,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(
-              '${plan.osCaption}  â€¢  Disk ${plan.osDisk.diskNumber} (${plan.osDisk.partitionStyle})  â€¢  ${realParts.length} boot/OS partition(s)  â€¢  ${formatBytes(plan.totalRawBytes)} raw',
+              '${plan.osCaption}  •  Disk ${plan.osDisk.diskNumber} (${plan.osDisk.partitionStyle})  •  ${realParts.length} boot/OS partition(s)  •  ${formatBytes(plan.totalRawBytes)} raw',
               style: TextStyle(color: pal.textSecondary, fontSize: 12),
             ),
           ),
@@ -368,7 +373,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Size: ${formatBytes(p.sizeBytes)}  â€¢  Used: ${formatBytes(p.usedBytes)}  â€¢  Offset: ${formatBytes(p.offsetBytes)}${p.isHidden ? "  â€¢  Hidden/Boot" : ""}',
+                                  'Size: ${formatBytes(p.sizeBytes)}  •  Used: ${formatBytes(p.usedBytes)}  •  Offset: ${formatBytes(p.offsetBytes)}${p.isHidden ? "  •  Hidden/Boot" : ""}',
                                   style: TextStyle(
                                       color: pal.textSecondary, fontSize: 11.5),
                                 ),
@@ -401,7 +406,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                                           pal.accent.withValues(alpha: 0.45)),
                                 ),
                                 child: Text(
-                                  '${d.driveLetter} ${d.volumeLabel.isEmpty ? "Windows OS" : d.volumeLabel} (${d.fileSystem}) â€” ${formatBytes(d.usedBytes)} / ${formatBytes(d.totalBytes)}',
+                                  '${d.driveLetter} ${d.volumeLabel.isEmpty ? "Windows OS" : d.volumeLabel} (${d.fileSystem}) — ${formatBytes(d.usedBytes)} / ${formatBytes(d.totalBytes)}',
                                   style: TextStyle(
                                     color: pal.textPrimary,
                                     fontSize: 13,
@@ -547,7 +552,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                                     ),
                                     Expanded(
                                       child: Text(
-                                        'Disk ${d.diskNumber}: ${d.friendlyName} (${d.partitionStyle} â€¢ ${formatBytes(d.sizeBytes)})',
+                                        'Disk ${d.diskNumber}: ${d.friendlyName} (${d.partitionStyle} • ${formatBytes(d.sizeBytes)})',
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: pal.textPrimary,
@@ -590,7 +595,7 @@ class _BackupWizardViewState extends State<BackupWizardView> {
                                           fontSize: 12.5),
                                     ),
                                     subtitle: Text(
-                                      '${p.role} â€¢ ${formatBytes(p.sizeBytes)} total${p.usedBytes > 0 ? " â€¢ ${formatBytes(p.usedBytes)} used" : ""}',
+                                      '${p.role} • ${formatBytes(p.sizeBytes)} total${p.usedBytes > 0 ? " • ${formatBytes(p.usedBytes)} used" : ""}',
                                       style: TextStyle(
                                           color: pal.textMuted, fontSize: 11),
                                     ),

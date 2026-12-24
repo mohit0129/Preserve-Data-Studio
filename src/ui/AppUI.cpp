@@ -179,10 +179,11 @@ void AppUI::Render(HWND hwnd) {
     }
 
     if (g_AppFonts.Bold) ImGui::PushFont(g_AppFonts.Bold);
+    const auto& extTitle = ExtData::Instance().Get();
     if (m_logoTexture) {
-        ImGui::TextColored(pal.TextPrimary, "Preserve Data Studio Free V1.0.0");
+        ImGui::TextColored(pal.TextPrimary, "%s", extTitle.appDisplayTitle.c_str());
     } else {
-        ImGui::TextColored(pal.TextPrimary, "%s  Preserve Data Studio Free V1.0.0", Icon::Storage);
+        ImGui::TextColored(pal.TextPrimary, "%s  %s", Icon::Storage, extTitle.appDisplayTitle.c_str());
     }
     if (g_AppFonts.Bold) ImGui::PopFont();
 
@@ -2789,14 +2790,15 @@ void AppUI::RenderSettings(HWND hwnd) {
             Theme::RenderCardTitle(Icon::Feedback, Localization::Tr("SETTINGS_CONTACT"), pal.BrandTeal);
             ImGui::Dummy(ImVec2(0, 8.0f));
 
-            ImGui::Text("Support: support@preservedata.studio");
-            ImGui::Text("Website: https://preservedata.studio");
+            const auto& extInfo = ExtData::Instance().Get();
+            ImGui::Text("Support: %s", extInfo.supportEmail.c_str());
+            ImGui::Text("Website: %s", extInfo.websiteUrl.c_str());
             ImGui::Dummy(ImVec2(0, 10.0f));
 
             Theme::PushPrimaryButtonStyle();
             std::string webBtn = std::string(Icon::Globe) + "  Visit Website";
             if (ImGui::Button(webBtn.c_str(), ImVec2(154, 32))) {
-                ShellExecuteA(NULL, "open", "https://preservedata.studio", NULL, NULL, SW_SHOWNORMAL);
+                ShellExecuteA(NULL, "open", extInfo.websiteUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
             }
             Theme::PopButtonStyle();
             ImGui::SameLine(0, 10.0f);
@@ -2821,7 +2823,7 @@ void AppUI::RenderSettings(HWND hwnd) {
             Theme::RenderCardTitle(Icon::Diagnostic, "System Diagnostics", pal.BrandTeal);
             ImGui::Dummy(ImVec2(0, 10.0f));
 
-            ImGui::TextColored(pal.TextSecondary, "Preserve Data Studio v4.5.0 Enterprise Edition");
+            ImGui::TextColored(pal.TextSecondary, "%s %s", ExtData::Instance().Get().appName.c_str(), ExtData::Instance().Get().appVersion.c_str());
             ImGui::Dummy(ImVec2(0, 8.0f));
             ImGui::Text("\xe2\x80\xa2 Graphics Backend: DirectX 11 Native");
             ImGui::Dummy(ImVec2(0, 3.0f));
@@ -2955,7 +2957,7 @@ void AppUI::RenderUpdateModal() {
         Theme::PushSecondaryButtonStyle();
         std::string relNotesBtn = std::string(Icon::Globe) + "  Visit Release Notes";
         if (ImGui::Button(relNotesBtn.c_str(), ImVec2(190, 36))) {
-            ShellExecuteA(NULL, "open", "https://preservedata.studio/releases", NULL, NULL, SW_SHOWNORMAL);
+            ShellExecuteA(NULL, "open", ExtData::Instance().Get().releaseNotesUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
         }
         ImGui::SameLine(0, 10.0f);
         if (ImGui::Button("Close", ImVec2(100, 36))) {

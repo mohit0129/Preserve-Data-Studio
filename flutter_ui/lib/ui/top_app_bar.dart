@@ -4,6 +4,7 @@ import '../models/engine_models.dart';
 import '../services/engine_ffi.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import 'modals/sidebar_dialogs.dart';
 
 class TopAppBarWidget extends StatefulWidget {
   final AppController controller;
@@ -19,7 +20,6 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
 
   void _openSettingsMenu() {
     final ctrl = widget.controller;
-    final pal = ctrl.palette;
     final box =
         _settingsBtnKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null) return;
@@ -42,8 +42,8 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                     final p = ctrl.palette;
                     final l10n = Localization.instance;
                     return Container(
-                      width: 280,
-                      padding: const EdgeInsets.all(16),
+                      width: 240,
+                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         color: p.popupBg,
                         borderRadius: BorderRadius.circular(12),
@@ -60,138 +60,64 @@ class _TopAppBarWidgetState extends State<TopAppBarWidget> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Icon(Icons.settings_rounded,
-                                  size: 16, color: p.accent),
-                              const SizedBox(width: 8),
-                              Text(
-                                l10n.tr('TOP_PREFS'),
-                                style: TextStyle(
-                                  color: p.accent,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                            child: Row(
+                              children: [
+                                Icon(Icons.settings_rounded,
+                                    size: 15, color: p.accent),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    l10n.tr('TOP_PREFS'),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: p.accent,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Divider(height: 1, color: p.borderSubtle),
-                          const SizedBox(height: 10),
-                          Text(l10n.tr('TOP_THEME'),
-                              style: TextStyle(
-                                  color: p.textSecondary, fontSize: 12)),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              _ThemeChip(
-                                label: l10n.tr('TOP_DARK'),
-                                active: ctrl.settings.themeId == 0,
-                                pal: p,
-                                onTap: () => ctrl.setTheme(0),
-                              ),
-                              const SizedBox(width: 6),
-                              _ThemeChip(
-                                label: l10n.tr('TOP_LIGHT'),
-                                active: ctrl.settings.themeId == 1,
-                                pal: p,
-                                onTap: () => ctrl.setTheme(1),
-                              ),
-                              const SizedBox(width: 6),
-                              _ThemeChip(
-                                label: l10n.tr('TOP_CYBER'),
-                                active: ctrl.settings.themeId == 2,
-                                pal: p,
-                                onTap: () => ctrl.setTheme(2),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Divider(height: 1, color: p.borderSubtle),
-                          const SizedBox(height: 10),
-                          Text(l10n.tr('TOP_UPDATES'),
-                              style: TextStyle(
-                                  color: p.textSecondary, fontSize: 12)),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              style: secondaryBtnStyle(p),
-                              onPressed: () {
-                                Navigator.of(ctx).pop();
-                                ctrl.triggerCheckForUpdates(showModal: true);
-                              },
-                              icon: const Icon(Icons.sync_rounded, size: 16),
-                              label: Text(ctrl.isCheckingUpdate
-                                  ? l10n.tr('TOP_CHECKING_UPDATES')
-                                  : l10n.tr('TOP_CHECK_UPDATES')),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          Divider(height: 1, color: p.borderSubtle),
-                          const SizedBox(height: 10),
-                          Text(l10n.tr('TOP_LANGUAGE'),
-                              style: TextStyle(
-                                  color: p.textSecondary, fontSize: 12)),
-                          const SizedBox(height: 8),
-                          DropdownButtonFormField<String>(
-                            initialValue: ctrl.settings.languageCode,
-                            dropdownColor: p.popupBg,
-                            style:
-                                TextStyle(color: p.textPrimary, fontSize: 13),
-                            decoration: const InputDecoration(
-                              contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 8),
-                            ),
-                            items: Localization.supportedLanguages
-                                .map((l) => DropdownMenuItem(
-                                      value: l.code,
-                                      child: Text(l.displayName),
-                                    ))
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) {
-                                final lang = Localization.supportedLanguages
-                                    .firstWhere((e) => e.code == val);
-                                ctrl.setLanguage(val,
-                                    displayName: lang.displayName);
-                              }
-                            },
-                          ),
-                          const SizedBox(height: 12),
                           Divider(height: 1, color: p.borderSubtle),
                           const SizedBox(height: 6),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
+                          _MenuItemRow(
+                            key: const Key('topbar_open_settings_btn'),
+                            icon: Icons.tune_rounded,
+                            label: l10n.tr('TOP_OPEN_SETTINGS'),
+                            pal: p,
                             onTap: () {
                               Navigator.of(ctx).pop();
                               ctrl.switchTab(AppTab.settings);
                             },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 8),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.tune_rounded,
-                                      size: 16, color: p.textPrimary),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    l10n.tr('TOP_OPEN_SETTINGS'),
-                                    style: TextStyle(
-                                      color: p.textPrimary,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    l10n.currentLang.toUpperCase(),
-                                    style: TextStyle(
-                                        color: pal.textMuted, fontSize: 11),
-                                  ),
-                                ],
-                              ),
-                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          _MenuItemRow(
+                            key: const Key('topbar_bug_report_btn'),
+                            icon: Icons.bug_report_rounded,
+                            label: l10n.tr('TAB_BUG_REPORT'),
+                            pal: p,
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              if (mounted) {
+                                showBugReportDialog(context, ctrl);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 2),
+                          _MenuItemRow(
+                            key: const Key('topbar_about_btn'),
+                            icon: Icons.info_outline_rounded,
+                            label: l10n.tr('TAB_ABOUT'),
+                            pal: p,
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              if (mounted) {
+                                showAboutDialogModal(context, ctrl);
+                              }
+                            },
                           ),
                         ],
                       ),
@@ -395,42 +321,46 @@ class _BarIconBtn extends StatelessWidget {
   }
 }
 
-class _ThemeChip extends StatelessWidget {
+class _MenuItemRow extends StatelessWidget {
+  final IconData icon;
   final String label;
-  final bool active;
   final AppPalette pal;
   final VoidCallback onTap;
 
-  const _ThemeChip({
+  const _MenuItemRow({
+    super.key,
+    required this.icon,
     required this.label,
-    required this.active,
     required this.pal,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(7),
-        onTap: onTap,
-        child: Container(
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? pal.accentBtn : pal.cardElevated,
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(
-                color: active ? pal.accentBtn : pal.borderSubtle),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: active ? Colors.white : pal.textPrimary,
-              fontSize: 12.5,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      hoverColor: pal.isLight
+          ? Colors.black.withValues(alpha: 0.05)
+          : Colors.white.withValues(alpha: 0.06),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: pal.textSecondary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: pal.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

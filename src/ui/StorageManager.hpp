@@ -1,6 +1,14 @@
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
+#else
+#include <sys/statvfs.h>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include "../engine/PlatformCompat.hpp"
+#endif
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -38,6 +46,7 @@ class StorageManager {
 public:
     static std::vector<StorageDeviceInfo> DetectConnectedDrives() {
         std::vector<StorageDeviceInfo> result;
+#ifdef _WIN32
 
         // Detect system drive letter
         wchar_t sysWinDir[MAX_PATH] = { 0 };
@@ -177,6 +186,68 @@ public:
         });
 
         return result;
+#else
+        auto addMount = [&](const std::string& mountPath, const std::string& fsType, bool external, bool sysDrive, const std::string& label) {
+            struct statvfs vfs{};
+            if (::statvfs(mountPath.c_str(), &vfs) != 0) return;
+            uint64_t total = static_cast<uint64_t>(vfs.f_blocks) * static_cast<uint64_t>(vfs.f_frsize);
+            if (total == 0) return;
+            uint64_t freeB = static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize);
+            uint64_t usedB = total >= freeB ? (total - freeB) : 0;
+
+            StorageDeviceInfo info;
+            info.rootPath = mountPath;
+            info.driveLetter = mountPath;
+            info.fileSystem = fsType;
+            info.volumeLabel = label.empty() ? (sysDrive ? "System Disk" : std::filesystem::path(mountPath).filename().string()) : label;
+            if (info.volumeLabel.empty()) info.volumeLabel = mountPath;
+            info.category = external ? StorageCategory::ExternalUsb : StorageCategory::InternalDisk;
+            info.categoryLabel = external ? "External / Removable Volume" : (sysDrive ? "System OS Disk" : "Local Volume");
+            info.totalBytes = total;
+            info.freeBytes = freeB;
+            info.usedBytes = usedB;
+            info.usedPercent = static_cast<float>(static_cast<double>(usedB) / static_cast<double>(total));
+            info.isReady = true;
+            info.isExternal = external;
+            info.isSystemDrive = sysDrive;
+            result.push_back(std::move(info));
+        };
+
+#ifdef __APPLE__
+        addMount("/", "APFS", false, true, "macOS System");
+        std::error_code ec;
+        if (std::filesystem::exists("/Volumes", ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator("/Volumes", ec)) {
+                if (ec) break;
+                if (entry.is_symlink(ec)) continue;
+                std::string name = entry.path().filename().string();
+                addMount(entry.path().string(), "APFS/External", true, false, name);
+            }
+        }
+#else
+        std::set<std::string> seen;
+        std::ifstream mounts("/proc/mounts");
+        std::string dev, mnt, fstype, opts;
+        while (mounts >> dev >> mnt >> fstype >> opts) {
+            std::string rest;
+            std::getline(mounts, rest);
+            if (dev.rfind("/dev/", 0) != 0) continue;
+            if (fstype == "squashfs" || fstype == "tmpfs" || fstype == "devtmpfs" || fstype == "proc" || fstype == "sysfs") continue;
+            if (!seen.insert(mnt).second) continue;
+            bool isSys = (mnt == "/");
+            bool isExt = (mnt.rfind("/media/", 0) == 0 || mnt.rfind("/run/media/", 0) == 0 || mnt.rfind("/mnt/", 0) == 0);
+            addMount(mnt, fstype, isExt, isSys, isSys ? "Linux Root (/)" : std::filesystem::path(mnt).filename().string());
+        }
+        if (result.empty()) {
+            addMount("/", "ext4", false, true, "Linux Root (/)");
+        }
+#endif
+        std::stable_sort(result.begin(), result.end(), [](const StorageDeviceInfo& a, const StorageDeviceInfo& b) {
+            if (a.isExternal != b.isExternal) return a.isExternal > b.isExternal;
+            return a.rootPath < b.rootPath;
+        });
+        return result;
+#endif
     }
 };
 

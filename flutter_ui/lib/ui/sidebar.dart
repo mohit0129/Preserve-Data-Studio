@@ -128,15 +128,6 @@ class SidebarWidget extends StatelessWidget {
                     tab: AppTab.otherTools,
                     controller: controller,
                   ),
-                  const SizedBox(height: 16),
-                  _SectionLabel(
-                      text: l10n.tr('NAV_SEC_SYSTEM'), color: pal.textMuted),
-                  _NavItem(
-                    icon: Icons.settings_rounded,
-                    label: l10n.tr('TAB_SETTINGS'),
-                    tab: AppTab.settings,
-                    controller: controller,
-                  ),
                 ],
               ),
             ),

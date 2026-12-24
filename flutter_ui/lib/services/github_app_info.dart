@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../generated/ext_data_defaults.dart';
 import '../models/engine_models.dart';
 
 class GitHubAppInfoResult {
@@ -26,29 +27,10 @@ class GitHubAppInfoResult {
 }
 
 class GitHubAppInfoService {
-  static const String baseUrl =
-      'https://raw.githubusercontent.com/mohit0129/Preserve-Data-Studio/main/app_info/';
+  static const String baseUrl = ExtDataDefaults.githubRawAppInfoBaseUrl;
   static const int _maxBytes = 1024 * 1024; // 1 MiB safety cap
 
-  static ExtDataConfig defaultExtData() => const ExtDataConfig(
-        appName: 'Preserve Data Studio',
-        appDisplayTitle: 'Preserve Data Studio Free V1.2.0',
-        appVersion: 'v1.2.0',
-        shortVersion: 'v1.2.0',
-        buildDate: '2026-12-23',
-        publisher: 'Preserve Data Software',
-        websiteUrl: 'https://preservedata.studio',
-        downloadUrl:
-            'https://github.com/mohit0129/Preserve-Data-Studio/releases/latest',
-        releaseNotesUrl:
-            'https://github.com/mohit0129/Preserve-Data-Studio/releases',
-        documentationUrl:
-            'https://github.com/mohit0129/Preserve-Data-Studio#readme',
-        githubUrl: 'https://github.com/mohit0129/Preserve-Data-Studio',
-        supportEmail: 'support@preservedata.studio',
-        copyright: 'Copyright (c) 2026 Preserve Data Studio',
-        loadedFromPath: 'built-in defaults',
-      );
+  static ExtDataConfig defaultExtData() => const ExtDataConfig();
 
   static Future<({String body, String error})> _fetchFile(
     String fileName, {
@@ -130,7 +112,7 @@ class GitHubAppInfoService {
     if (err.contains('HTTP 404')) {
       return const GitHubAppInfoResult(
         statusNote:
-            'GitHub returned HTTP 404 (repository appears private — make mohit0129/Preserve-Data-Studio public to sync live app_info)',
+            'GitHub returned HTTP 404 (repository appears private — make ${ExtDataDefaults.githubRepo} public to sync live app_info)',
         isRepoNotFound: true,
       );
     }

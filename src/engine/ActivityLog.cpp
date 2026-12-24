@@ -1,11 +1,10 @@
 #include "ActivityLog.hpp"
 #include "AtomicFile.hpp"
 #include "Catalog.hpp"
+#include "PlatformCompat.hpp"
 #include "../../third_party/json/json.hpp"
 #include <fstream>
 #include <filesystem>
-#include <shlobj.h>
-#include <windows.h>
 
 using json = nlohmann::json;
 
@@ -18,16 +17,7 @@ std::string ActivityLog::s_storagePath;
 std::string ActivityLog::s_statsPath;
 
 static std::filesystem::path GetAppDataDirectory() {
-    wchar_t path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, path))) {
-        std::filesystem::path p = path;
-        p = p / "PreserveDataStudio";
-        std::filesystem::create_directories(p);
-        return p;
-    }
-    std::filesystem::path fallback = "PreserveData_data";
-    std::filesystem::create_directories(fallback);
-    return fallback;
+    return Platform::GetAppDataDirectory();
 }
 
 void ActivityLog::Initialize() {

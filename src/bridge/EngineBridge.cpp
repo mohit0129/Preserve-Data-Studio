@@ -1,7 +1,16 @@
 #include "EngineBridge.hpp"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <fcntl.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -25,6 +34,7 @@
 #include "../engine/CryptoHash.hpp"
 #include "../engine/ExtData.hpp"
 #include "../engine/HealthChecker.hpp"
+#include "../engine/PlatformCompat.hpp"
 #include "../engine/RestoreEngine.hpp"
 #include "../engine/ShellAssociation.hpp"
 #include "../engine/SystemImageEngine.hpp"
@@ -63,21 +73,11 @@ const char* AllocCString(const std::string& str) {
 }
 
 std::wstring Utf8ToWide(const std::string& utf8) {
-    if (utf8.empty()) return std::wstring();
-    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-    if (len <= 0) return std::wstring();
-    std::wstring out(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &out[0], len);
-    return out;
+    return Platform::Utf8ToWide(utf8);
 }
 
 std::string WideToUtf8(const std::wstring& wide) {
-    if (wide.empty()) return std::string();
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return std::string();
-    std::string out(static_cast<size_t>(len), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], len, nullptr, nullptr);
-    return out;
+    return Platform::WideToUtf8(wide);
 }
 
 CompressionLevel IntToCompressionLevel(int val) {
@@ -174,8 +174,6 @@ PDS_API void pds_shutdown(void) {
 
 PDS_API const char* pds_get_system_info_json(void) {
     EnsureInitialized();
-    wchar_t userProfileW[MAX_PATH] = {0};
-    GetEnvironmentVariableW(L"USERPROFILE", userProfileW, MAX_PATH);
     const auto ext = ExtData::Instance().Get();
 
     json j;
@@ -183,7 +181,7 @@ PDS_API const char* pds_get_system_info_json(void) {
     j["version"] = ext.appVersion + " (Build " + ext.buildDate + ")";
     j["shortVersion"] = ext.shortVersion;
     j["buildDate"] = ext.buildDate;
-    j["userProfile"] = WideToUtf8(userProfileW);
+    j["userProfile"] = Platform::PathToUtf8String(Platform::GetHomeDirectory());
     j["isShellRegistered"] = ShellAssociation::IsFileTypeRegistered();
     return AllocCString(j.dump());
 }
@@ -270,7 +268,11 @@ PDS_API const char* pds_list_directory_json(const char* pathUtf8) {
     }
 
     auto ciSort = [](const EntryInfo& a, const EntryInfo& b) {
+#ifdef _WIN32
         return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+#else
+        return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+#endif
     };
     std::sort(dirs.begin(), dirs.end(), ciSort);
     std::sort(files.begin(), files.end(), ciSort);
@@ -297,11 +299,8 @@ PDS_API const char* pds_get_settings_json(void) {
 
     std::string destDir = s.defaultDestinationDirectory;
     if (destDir.empty()) {
-        wchar_t userProfile[MAX_PATH] = {0};
-        if (GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH)) {
-            destDir = WideToUtf8(userProfile) + "\\PreserveData_Backups";
-            AppSettings::Instance().SetDestinationDirectory(destDir);
-        }
+        destDir = Platform::PathToUtf8String(Platform::GetDefaultBackupDirectory());
+        AppSettings::Instance().SetDestinationDirectory(destDir);
     }
 
     json j;
@@ -591,13 +590,22 @@ PDS_API const char* pds_estimate_backup_json(const char* configJsonUtf8) {
 
 PDS_API int32_t pds_open_in_explorer(const char* pathOrUrlUtf8, int32_t createDirIfMissing) {
     if (!pathOrUrlUtf8 || pathOrUrlUtf8[0] == '\0') return 0;
-    std::wstring wTarget = Utf8ToWide(pathOrUrlUtf8);
+    std::string target = pathOrUrlUtf8;
     if (createDirIfMissing) {
         std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(wTarget), ec);
+        std::filesystem::create_directories(Platform::Utf8StringToPath(target), ec);
     }
+#ifdef _WIN32
+    std::wstring wTarget = Utf8ToWide(target);
     HINSTANCE res = ShellExecuteW(NULL, L"open", wTarget.c_str(), NULL, NULL, SW_SHOWNORMAL);
     return (reinterpret_cast<INT_PTR>(res) > 32) ? 1 : 0;
+#elif defined(__APPLE__)
+    int rc = std::system(("open " + Platform::ShellEscapeSingleQuoted(target) + " >/dev/null 2>&1 &").c_str());
+    return (rc == 0) ? 1 : 0;
+#else
+    int rc = std::system(("xdg-open " + Platform::ShellEscapeSingleQuoted(target) + " >/dev/null 2>&1 &").c_str());
+    return (rc == 0) ? 1 : 0;
+#endif
 }
 
 PDS_API int32_t pds_start_backup_json(const char* configJsonUtf8) {
@@ -1558,6 +1566,7 @@ PDS_API void pds_sysimg_reset(void) {
 
 namespace {
 
+#ifdef _WIN32
 constexpr const wchar_t* kDaemonPipeName = L"\\\\.\\pipe\\PreserveDataStudioEngine";
 constexpr const wchar_t* kDaemonRunRegPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr const wchar_t* kDaemonRunValueName = L"PreserveDataEngine";
@@ -1657,6 +1666,63 @@ std::string DaemonPipeRequestInternal(const std::string& reqJson, int timeoutMs)
     if (resp.empty()) return R"({"ok":false,"running":false,"error":"empty_response"})";
     return resp;
 }
+#else
+std::string DaemonPipeRequestInternal(const std::string& reqJson, int timeoutMs) {
+    std::string sockPath = Platform::GetDaemonSocketPath();
+    if (sockPath.size() >= sizeof(sockaddr_un::sun_path)) {
+        return R"({"ok":false,"running":false})";
+    }
+    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return R"({"ok":false,"running":false})";
+    int ms = timeoutMs > 0 ? timeoutMs : 1500;
+    struct timeval tv{};
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
+    if (::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return R"({"ok":false,"running":false})";
+    }
+    std::string payload = reqJson;
+    if (payload.empty() || payload.back() != '\n') payload.push_back('\n');
+    size_t sent = 0;
+    while (sent < payload.size()) {
+        ssize_t n = ::send(fd, payload.data() + sent, payload.size() - sent, 0);
+        if (n <= 0) break;
+        sent += static_cast<size_t>(n);
+    }
+    std::string resp;
+    char buf[8192];
+    while (resp.size() < 4 * 1024 * 1024) {
+        ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        resp.append(buf, static_cast<size_t>(n));
+        auto nl = resp.find('\n');
+        if (nl != std::string::npos) {
+            resp.resize(nl);
+            break;
+        }
+    }
+    ::close(fd);
+    if (resp.empty()) return R"({"ok":false,"running":false})";
+    return resp;
+}
+
+std::filesystem::path GetPosixAutostartFilePath() {
+#ifdef __APPLE__
+    return Platform::GetHomeDirectory() / "Library" / "LaunchAgents" / "studio.preservedata.engine.plist";
+#else
+    auto cfg = Platform::GetEnvString("XDG_CONFIG_HOME");
+    std::filesystem::path base = cfg.empty() ? (Platform::GetHomeDirectory() / ".config") : std::filesystem::path(cfg);
+    return base / "autostart" / "preservedata-engine.desktop";
+#endif
+}
+#endif
 
 } // namespace
 
@@ -1673,7 +1739,7 @@ PDS_API int32_t pds_daemon_start(const char* exeDirUtf8) {
     if (pingJson.is_object() && pingJson.value("ok", false)) {
         return 1; // Already running
     }
-
+#ifdef _WIN32
     std::wstring dirW;
     if (exeDirUtf8 && exeDirUtf8[0]) {
         dirW = Utf8ToWide(exeDirUtf8);
@@ -1712,6 +1778,26 @@ PDS_API int32_t pds_daemon_start(const char* exeDirUtf8) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return 1;
+#else
+    std::filesystem::path dir = (exeDirUtf8 && exeDirUtf8[0])
+        ? std::filesystem::path(exeDirUtf8)
+        : Platform::GetCurrentExecutablePath().parent_path();
+    std::filesystem::path daemonPath = dir / "PreserveDataEngine";
+    std::error_code ec;
+    if (!std::filesystem::exists(daemonPath, ec)) {
+        return 0;
+    }
+    pid_t pid = ::fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        ::setsid();
+        std::string pStr = daemonPath.string();
+        char* const argv[] = { const_cast<char*>(pStr.c_str()), nullptr };
+        ::execv(pStr.c_str(), argv);
+        ::_exit(127);
+    }
+    return 1;
+#endif
 }
 
 PDS_API int32_t pds_daemon_stop(void) {
@@ -1721,6 +1807,7 @@ PDS_API int32_t pds_daemon_stop(void) {
 }
 
 PDS_API int32_t pds_daemon_get_autostart(void) {
+#ifdef _WIN32
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kDaemonRunRegPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return 0;
@@ -1730,9 +1817,14 @@ PDS_API int32_t pds_daemon_get_autostart(void) {
     LONG rc = RegQueryValueExW(hKey, kDaemonRunValueName, nullptr, &type, nullptr, &size);
     RegCloseKey(hKey);
     return (rc == ERROR_SUCCESS && type == REG_SZ && size > sizeof(wchar_t)) ? 1 : 0;
+#else
+    std::error_code ec;
+    return std::filesystem::exists(GetPosixAutostartFilePath(), ec) ? 1 : 0;
+#endif
 }
 
 PDS_API int32_t pds_daemon_set_autostart(int32_t enabled, const char* exeDirUtf8) {
+#ifdef _WIN32
     HKEY hKey = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kDaemonRunRegPath, 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
         return 0;
@@ -1762,6 +1854,39 @@ PDS_API int32_t pds_daemon_set_autostart(int32_t enabled, const char* exeDirUtf8
     }
     RegCloseKey(hKey);
     return (rc == ERROR_SUCCESS) ? 1 : 0;
+#else
+    auto path = GetPosixAutostartFilePath();
+    std::error_code ec;
+    if (!enabled) {
+        std::filesystem::remove(path, ec);
+        return 1;
+    }
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::filesystem::path dir = (exeDirUtf8 && exeDirUtf8[0])
+        ? std::filesystem::path(exeDirUtf8)
+        : Platform::GetCurrentExecutablePath().parent_path();
+    std::filesystem::path daemonPath = dir / "PreserveDataEngine";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return 0;
+#ifdef __APPLE__
+    out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        << "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        << "<plist version=\"1.0\"><dict>\n"
+        << "  <key>Label</key><string>studio.preservedata.engine</string>\n"
+        << "  <key>ProgramArguments</key><array><string>" << daemonPath.string() << "</string></array>\n"
+        << "  <key>RunAtLoad</key><true/>\n"
+        << "</dict></plist>\n";
+#else
+    out << "[Desktop Entry]\n"
+        << "Type=Application\n"
+        << "Name=Preserve Data Studio Engine\n"
+        << "Exec=\"" << daemonPath.string() << "\"\n"
+        << "Terminal=false\n"
+        << "Hidden=false\n"
+        << "X-GNOME-Autostart-enabled=true\n";
+#endif
+    return out.good() ? 1 : 0;
+#endif
 }
 
 } // extern "C"

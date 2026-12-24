@@ -12,9 +12,9 @@ namespace PreserveData {
 
 struct UpdateInfo {
     bool isUpToDate = true;
-    std::string currentVersion = "v4.5.0 Enterprise";
-    std::string latestVersion = "v4.5.0 Enterprise";
-    std::string buildDate = "August 28, 2026";
+    std::string currentVersion = ExtDataGenerated::kAppVersion;
+    std::string latestVersion = ExtDataGenerated::kAppVersion;
+    std::string buildDate = ExtDataGenerated::kBuildDate;
     std::string channelName = "Enterprise Stable Channel";
     std::string releaseNotes = 
         "• PDSIMG05 Multi-Core Chunked Archive Format (Bounded RAM for 100GB+ Backups)\n"
@@ -55,12 +55,10 @@ public:
             info.buildDate = ext.buildDate;
             info.isUpToDate = true;
 
-            if (channel == 0) {
-                info.channelName = "Enterprise Stable Channel";
-            } else if (channel == 1) {
-                info.channelName = "Fast Ring Beta Channel";
+            if (channel == 1) {
+                info.channelName = "Beta Release (Pre-release)";
             } else {
-                info.channelName = "Long-Term Support (LTS) Channel";
+                info.channelName = "Stable Release";
             }
 
             // Save check timestamp to settings

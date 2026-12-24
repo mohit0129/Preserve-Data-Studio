@@ -3,13 +3,21 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#ifdef _WIN32
 #include <windows.h>
 #include <shobjidl.h>
+#else
+#include <cstdio>
+#include <sstream>
+#include "../engine/PlatformCompat.hpp"
+using HWND = void*;
+#endif
 
 namespace PreserveData {
 
 class FileDialogs {
 public:
+#ifdef _WIN32
     static std::wstring Utf8ToWide(const std::string& s) {
         if (s.empty()) return {};
         int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
@@ -230,6 +238,92 @@ public:
         }
         return success;
     }
+#else
+    static std::string RunDialogCmd(const std::string& cmd) {
+        FILE* fp = popen(cmd.c_str(), "r");
+        if (!fp) return {};
+        std::string out;
+        char buf[1024];
+        while (fgets(buf, sizeof(buf), fp)) out += buf;
+        int rc = pclose(fp);
+        if (rc != 0) return {};
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        return out;
+    }
+
+    static bool SelectFolder(HWND, const std::string& title, std::string& outFolderPath, const std::string& initialDir = "") {
+#ifdef __APPLE__
+        std::string script = "POSIX path of (choose folder with prompt " + Platform::ShellEscapeSingleQuoted(title) + ")";
+        outFolderPath = RunDialogCmd("osascript -e " + Platform::ShellEscapeSingleQuoted(script) + " 2>/dev/null");
+#else
+        std::string cmd = "zenity --file-selection --directory --title=" + Platform::ShellEscapeSingleQuoted(title);
+        if (!initialDir.empty()) cmd += " --filename=" + Platform::ShellEscapeSingleQuoted(initialDir + "/");
+        cmd += " 2>/dev/null";
+        outFolderPath = RunDialogCmd(cmd);
+#endif
+        return !outFolderPath.empty();
+    }
+
+    static bool SelectFiles(HWND, const std::string& title, const std::string&, const std::string&, std::vector<std::string>& outFiles, bool allowMulti = true, const std::string& initialDir = "") {
+        outFiles.clear();
+#ifdef __APPLE__
+        std::string script = allowMulti
+            ? ("set fs to choose file with prompt " + Platform::ShellEscapeSingleQuoted(title) + " with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out")
+            : ("POSIX path of (choose file with prompt " + Platform::ShellEscapeSingleQuoted(title) + ")");
+        std::string res = RunDialogCmd("osascript -e " + Platform::ShellEscapeSingleQuoted(script) + " 2>/dev/null");
+        std::istringstream iss(res);
+        std::string line;
+        while (std::getline(iss, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty()) outFiles.push_back(line);
+        }
+#else
+        std::string cmd = "zenity --file-selection --title=" + Platform::ShellEscapeSingleQuoted(title);
+        if (allowMulti) cmd += " --multiple --separator=\"\n\"";
+        if (!initialDir.empty()) cmd += " --filename=" + Platform::ShellEscapeSingleQuoted(initialDir + "/");
+        cmd += " 2>/dev/null";
+        std::string res = RunDialogCmd(cmd);
+        std::istringstream iss(res);
+        std::string line;
+        while (std::getline(iss, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty()) outFiles.push_back(line);
+        }
+#endif
+        return !outFiles.empty();
+    }
+
+    static bool SaveFile(
+        HWND,
+        const std::string& title,
+        const std::string&,
+        const std::string&,
+        const std::string& defaultExt,
+        const std::string& defaultFileName,
+        std::string& outFilePath,
+        const std::string& initialDir = ""
+    ) {
+        std::string defName = defaultFileName;
+        if (!defaultExt.empty() && defName.find('.') == std::string::npos) {
+            defName += "." + defaultExt;
+        }
+#ifdef __APPLE__
+        std::string script = "POSIX path of (choose file name with prompt " + Platform::ShellEscapeSingleQuoted(title);
+        if (!defName.empty()) script += " default name " + Platform::ShellEscapeSingleQuoted(defName);
+        script += ")";
+        outFilePath = RunDialogCmd("osascript -e " + Platform::ShellEscapeSingleQuoted(script) + " 2>/dev/null");
+#else
+        std::string cmd = "zenity --file-selection --save --confirm-overwrite --title=" + Platform::ShellEscapeSingleQuoted(title);
+        if (!initialDir.empty() || !defName.empty()) {
+            std::string pre = initialDir.empty() ? defName : (initialDir + "/" + defName);
+            cmd += " --filename=" + Platform::ShellEscapeSingleQuoted(pre);
+        }
+        cmd += " 2>/dev/null";
+        outFilePath = RunDialogCmd(cmd);
+#endif
+        return !outFilePath.empty();
+    }
+#endif
 };
 
 } // namespace PreserveData

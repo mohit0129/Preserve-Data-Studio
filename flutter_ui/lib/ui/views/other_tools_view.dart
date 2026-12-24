@@ -19,7 +19,6 @@ enum CommonToolId {
   repairVss,
   repairWmi,
   pxeServer,
-  viewLogs,
 }
 
 class _ToolGridEntry {
@@ -139,13 +138,6 @@ class _OtherToolsViewState extends State<OtherToolsView> {
       icon: Icons.lan_rounded,
       color: (p) => p.accent,
     ),
-    _ToolGridEntry(
-      id: CommonToolId.viewLogs,
-      title: 'View Logs',
-      description: 'Inspect system tool output, audit trail & export combined logs',
-      icon: Icons.event_note_rounded,
-      color: (p) => p.accent,
-    ),
   ];
 
   bool _pxeRunning = false;
@@ -196,8 +188,6 @@ class _OtherToolsViewState extends State<OtherToolsView> {
             return RepairWmiDialog(controller: c);
           case CommonToolId.pxeServer:
             return PxeServerDialog(controller: c);
-          case CommonToolId.viewLogs:
-            return ViewLogsDialog(controller: c);
         }
       },
     );

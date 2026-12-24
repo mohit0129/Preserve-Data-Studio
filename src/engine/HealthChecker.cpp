@@ -79,9 +79,13 @@ ArchiveHealthReport HealthChecker::VerifyArchive(const std::filesystem::path& ar
         return report;
     }
 
-    // Legacy ZIP fallback (Unicode-safe via _wfopen + mz_zip_reader_init_cfile)
+    // Legacy ZIP fallback (Unicode-safe via _wfopen on Windows, fopen on POSIX)
     mz_zip_archive zip{};
+#ifdef _WIN32
     FILE* zipFp = _wfopen(archivePath.c_str(), L"rb");
+#else
+    FILE* zipFp = fopen(archivePath.c_str(), "rb");
+#endif
     if (!zipFp || !mz_zip_reader_init_cfile(&zip, zipFp, 0, 0)) {
         if (zipFp) fclose(zipFp);
         report.summaryMessage = "Corrupted archive header. Not a valid ZIP/PreserveData file.";

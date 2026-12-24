@@ -5,37 +5,47 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include "PlatformCompat.hpp"
+#include "../../third_party/json/json.hpp"
+#include "ExtDataGenerated.hpp"
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
-#include "../../third_party/json/json.hpp"
-
 #pragma comment(lib, "winhttp.lib")
+#else
+#include <cstdio>
+#ifdef PDS_HAS_CURL
+#include <curl/curl.h>
+#endif
+#endif
 
 namespace PreserveData {
 
 struct ExtDataInfo {
-    std::string appName = "Preserve Data Studio";
-    std::string appDisplayTitle = "Preserve Data Studio Free V1.2.0";
-    std::string appVersion = "v1.2.0";
-    std::string shortVersion = "v1.2.0";
-    std::string buildDate = "2026-12-23";
-    std::string publisher = "Preserve Data Software";
+    std::string appName = ExtDataGenerated::kAppName;
+    std::string appDisplayTitle = ExtDataGenerated::kAppDisplayTitle;
+    std::string appVersion = ExtDataGenerated::kAppVersion;
+    std::string shortVersion = ExtDataGenerated::kShortVersion;
+    std::string buildDate = ExtDataGenerated::kBuildDate;
+    std::string publisher = ExtDataGenerated::kPublisher;
 
-    std::string websiteUrl = "https://preservedata.studio";
-    std::string downloadUrl = "https://github.com/mohit0129/Preserve-Data-Studio/releases/latest";
-    std::string releaseNotesUrl = "https://github.com/mohit0129/Preserve-Data-Studio/releases";
-    std::string documentationUrl = "https://github.com/mohit0129/Preserve-Data-Studio#readme";
-    std::string githubUrl = "https://github.com/mohit0129/Preserve-Data-Studio";
+    std::string websiteUrl = ExtDataGenerated::kWebsiteUrl;
+    std::string downloadUrl = ExtDataGenerated::kDownloadUrl;
+    std::string releaseNotesUrl = ExtDataGenerated::kReleaseNotesUrl;
+    std::string documentationUrl = ExtDataGenerated::kDocumentationUrl;
+    std::string githubUrl = ExtDataGenerated::kGithubUrl;
 
-    std::string supportEmail = "support@preservedata.studio";
-    std::string supportPhone = "";
-    std::string communityUrl = "";
+    std::string supportEmail = ExtDataGenerated::kSupportEmail;
+    std::string supportPhone = ExtDataGenerated::kSupportPhone;
+    std::string communityUrl = ExtDataGenerated::kCommunityUrl;
 
-    std::string notInstalledTitle = "Preserve Data Studio - Software Not Installed";
-    std::string notInstalledMessage = "Preserve Data Studio is not installed in this system. Install the software and try again later.";
-    std::string downloadButtonLabel = "Download & Install Software";
-    std::string notInstalledFooterLinkLabel = "Install Software / Download Link";
-    std::string copyright = "Copyright (c) 2026 Preserve Data Studio";
+    std::string notInstalledTitle = ExtDataGenerated::kNotInstalledTitle;
+    std::string notInstalledMainInstruction = ExtDataGenerated::kNotInstalledMainInstruction;
+    std::string notInstalledMessage = ExtDataGenerated::kNotInstalledMessage;
+    std::string downloadButtonLabel = ExtDataGenerated::kDownloadButtonLabel;
+    std::string notInstalledLaterButtonLabel = ExtDataGenerated::kNotInstalledLaterButtonLabel;
+    std::string notInstalledFooterLinkLabel = ExtDataGenerated::kNotInstalledFooterLinkLabel;
+    std::string copyright = ExtDataGenerated::kCopyright;
 
     std::string loadedFromPath = "built-in defaults";
 };
@@ -43,7 +53,7 @@ struct ExtDataInfo {
 class ExtData {
 public:
     static constexpr const char* kGitHubAppInfoBaseUrl =
-        "https://raw.githubusercontent.com/mohit0129/Preserve-Data-Studio/main/app_info/";
+        ExtDataGenerated::kGithubRawAppInfoBaseUrl;
 
     static ExtData& Instance() {
         static ExtData inst;
@@ -51,21 +61,11 @@ public:
     }
 
     static std::wstring Utf8ToWide(const std::string& utf8) {
-        if (utf8.empty()) return {};
-        int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
-        if (len <= 0) return std::wstring(utf8.begin(), utf8.end());
-        std::wstring out(static_cast<size_t>(len), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &out[0], len);
-        return out;
+        return Platform::Utf8ToWide(utf8);
     }
 
     static std::string WideToUtf8(const std::wstring& wide) {
-        if (wide.empty()) return {};
-        int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-        if (len <= 0) return {};
-        std::string out(static_cast<size_t>(len), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], len, nullptr, nullptr);
-        return out;
+        return Platform::WideToUtf8(wide);
     }
 
     void ResetToDefaults() {
@@ -78,10 +78,11 @@ public:
         return LoadFromJsonStringInternal(jsonText, sourceLabel);
     }
 
-    // Fetches a UTF-8 text resource over HTTPS (or HTTP) using Windows WinHTTP.
-    // Caps response size at 1 MiB and returns true only on HTTP 200.
-    static bool FetchUrlText(const std::string& url, std::string& outBody, std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+    // Fetches a UTF-8 text resource over HTTPS (or HTTP) using WinHTTP on Windows
+    // and libcurl (or curl CLI fallback) on Linux/macOS.
+    static bool FetchUrlText(const std::string& url, std::string& outBody, std::string* outError = nullptr, uint32_t timeoutMs = 6000) {
         outBody.clear();
+#ifdef _WIN32
         std::wstring wideUrl = Utf8ToWide(url);
         URL_COMPONENTS uc{};
         uc.dwStructSize = sizeof(uc);
@@ -172,14 +173,90 @@ public:
         if (hConnect) WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         return ok;
+#elif defined(PDS_HAS_CURL)
+        if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+            if (outError) *outError = "Unsupported URL scheme.";
+            return false;
+        }
+        CURL* curl = curl_easy_init();
+        if (!curl) {
+            if (outError) *outError = "Failed to initialize libcurl.";
+            return false;
+        }
+        constexpr size_t kMaxBytes = 1024 * 1024;
+        struct WriteCtx { std::string* out; bool overflow = false; } wctx{ &outBody, false };
+        auto writeCb = +[](char* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+            auto* c = static_cast<WriteCtx*>(userdata);
+            size_t total = size * nmemb;
+            if (c->out->size() + total > kMaxBytes) {
+                c->overflow = true;
+                return 0;
+            }
+            c->out->append(ptr, total);
+            return total;
+        };
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "PreserveDataStudio/1.0");
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeoutMs));
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(timeoutMs));
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &wctx);
+        CURLcode res = curl_easy_perform(curl);
+        long statusCode = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &statusCode);
+        curl_easy_cleanup(curl);
+        if (wctx.overflow) {
+            outBody.clear();
+            if (outError) *outError = "Remote file exceeded 1 MiB safety limit.";
+            return false;
+        }
+        if (res != CURLE_OK || statusCode != 200) {
+            outBody.clear();
+            if (outError) *outError = (res != CURLE_OK) ? curl_easy_strerror(res) : ("HTTP error status " + std::to_string(statusCode) + ".");
+            return false;
+        }
+        return true;
+#else
+        if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+            if (outError) *outError = "Unsupported URL scheme.";
+            return false;
+        }
+        long sec = static_cast<long>((timeoutMs + 999) / 1000);
+        std::string cmd = "curl -fsSL --max-time " + std::to_string(sec) + " -A \"PreserveDataStudio/1.0\" " + Platform::ShellEscapeSingleQuoted(url);
+        FILE* fp = popen(cmd.c_str(), "r");
+        if (!fp) {
+            if (outError) *outError = "curl command unavailable.";
+            return false;
+        }
+        char buf[4096];
+        constexpr size_t kMaxBytes = 1024 * 1024;
+        while (size_t n = fread(buf, 1, sizeof(buf), fp)) {
+            if (outBody.size() + n > kMaxBytes) {
+                pclose(fp);
+                outBody.clear();
+                if (outError) *outError = "Remote file exceeded 1 MiB safety limit.";
+                return false;
+            }
+            outBody.append(buf, n);
+        }
+        int rc = pclose(fp);
+        if (rc != 0) {
+            outBody.clear();
+            if (outError) *outError = "Network request failed (curl exit " + std::to_string(rc) + ").";
+            return false;
+        }
+        return true;
+#endif
     }
 
-    static bool FetchAppInfoFileFromGitHub(const std::string& fileName, std::string& outBody, std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+    static bool FetchAppInfoFileFromGitHub(const std::string& fileName, std::string& outBody, std::string* outError = nullptr, uint32_t timeoutMs = 6000) {
         std::string url = std::string(kGitHubAppInfoBaseUrl) + fileName;
         return FetchUrlText(url, outBody, outError, timeoutMs);
     }
 
-    bool SyncFromGitHub(std::string* outError = nullptr, DWORD timeoutMs = 6000) {
+    bool SyncFromGitHub(std::string* outError = nullptr, uint32_t timeoutMs = 6000) {
         std::string body;
         if (!FetchAppInfoFileFromGitHub("ExtData.json", body, outError, timeoutMs)) {
             return false;
@@ -233,9 +310,7 @@ private:
     }
 
     static std::vector<std::filesystem::path> BuildSearchPaths() {
-        wchar_t exeBuf[MAX_PATH] = {0};
-        GetModuleFileNameW(NULL, exeBuf, MAX_PATH);
-        std::filesystem::path exeDir = std::filesystem::path(exeBuf).parent_path();
+        std::filesystem::path exeDir = Platform::GetCurrentExecutablePath().parent_path();
 
         std::error_code ec;
         std::filesystem::path cwd = std::filesystem::current_path(ec);
@@ -305,8 +380,10 @@ private:
             takeStrAllowEmpty("communityUrl", m_data.communityUrl);
 
             takeStr("notInstalledTitle", m_data.notInstalledTitle);
+            takeStr("notInstalledMainInstruction", m_data.notInstalledMainInstruction);
             takeStr("notInstalledMessage", m_data.notInstalledMessage);
             takeStr("downloadButtonLabel", m_data.downloadButtonLabel);
+            takeStr("notInstalledLaterButtonLabel", m_data.notInstalledLaterButtonLabel);
             takeStr("notInstalledFooterLinkLabel", m_data.notInstalledFooterLinkLabel);
             takeStr("copyright", m_data.copyright);
 

@@ -7,11 +7,19 @@
 #include "FastCDC.hpp"
 #include "FormatFilter.hpp"
 #include "DeltaEngine.hpp"
+#include "PlatformCompat.hpp"
 #include "../../third_party/miniz/miniz.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 #include <compressapi.h>
+#pragma comment(lib, "Cabinet.lib")
+#else
+#include <fcntl.h>
+#include <openssl/rand.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -36,12 +44,7 @@ namespace PreserveData {
 namespace {
 
 std::wstring Utf8ToWidePath(const std::string& s) {
-    if (s.empty()) return {};
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (len <= 0) return std::filesystem::path(s).wstring();
-    std::wstring w(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], len);
-    return w;
+    return Platform::Utf8ToWide(s);
 }
 
 std::string NormalizeZipPath(const std::string& path) {
@@ -88,7 +91,11 @@ std::filesystem::path ResolveConflictPath(const std::filesystem::path& initialPa
         auto now = std::chrono::system_clock::now();
         auto in_t = std::chrono::system_clock::to_time_t(now);
         std::tm bt{};
+#ifdef _WIN32
         localtime_s(&bt, &in_t);
+#else
+        localtime_r(&in_t, &bt);
+#endif
         char timeBuf[32]{};
         std::strftime(timeBuf, sizeof(timeBuf), "_restored_%Y%m%d_%H%M%S", &bt);
         std::filesystem::path stem = initialPath.stem();
@@ -111,6 +118,7 @@ void ApplyFileTimestamp(const std::filesystem::path& path, int64_t epochSec) {
     std::filesystem::last_write_time(path, ftime, ec);
 }
 
+#ifdef _WIN32
 // Thread-local Win32 XPRESS_HUFF compressor/decompressor cache
 struct ThreadXpressCache {
     COMPRESSOR_HANDLE comp = NULL;
@@ -148,6 +156,7 @@ ThreadXpressCache& GetXpressCache() {
     thread_local ThreadXpressCache cache;
     return cache;
 }
+#endif
 
 struct DigestKey {
     uint64_t w[4];
@@ -389,7 +398,11 @@ public:
         memcpy(m_sealHdr.magic, "PDSEAL01", 8);
         m_sealHdr.version = 1;
         m_sealHdr.flags = 1;
+#ifdef _WIN32
         BCryptGenRandom(NULL, m_sealHdr.salt, sizeof(m_sealHdr.salt), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+#else
+        RAND_bytes(m_sealHdr.salt, static_cast<int>(sizeof(m_sealHdr.salt)));
+#endif
         DeriveSealKeyWords(m_sealHdr.salt, m_sealKeyWords);
 
         // Write placeholder 64-byte PDSEAL01 header; finalized with plainSize + headerMac on Close()
@@ -645,6 +658,7 @@ bool DecompressBlockPayload(
 }
 
 bool WriteWholeFileFast(const std::filesystem::path& path, const uint8_t* data, size_t size) {
+#ifdef _WIN32
     std::wstring wPath = path.wstring();
     HANDLE hFile = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) return false;
@@ -661,6 +675,15 @@ bool WriteWholeFileFast(const std::filesystem::path& path, const uint8_t* data, 
     }
     CloseHandle(hFile);
     return ok;
+#else
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    if (data && size > 0) {
+        out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+    }
+    out.flush();
+    return out.good();
+#endif
 }
 
 bool ReadV5Metadata(
@@ -769,6 +792,7 @@ bool Compressor::XpressHuffCompress(const void* src, size_t srcLen, std::vector<
     outCompressed.clear();
     if (!src || srcLen == 0) return true;
 
+#ifdef _WIN32
     COMPRESSOR_HANDLE comp = GetXpressCache().GetComp();
     if (!comp) {
         return DeflateBuffer(src, srcLen, outCompressed, CompressionLevel::Fast);
@@ -786,12 +810,16 @@ bool Compressor::XpressHuffCompress(const void* src, size_t srcLen, std::vector<
     }
     outCompressed.resize(actual);
     return true;
+#else
+    return DeflateBuffer(src, srcLen, outCompressed, CompressionLevel::Fast);
+#endif
 }
 
 bool Compressor::XpressHuffDecompress(const void* src, size_t srcLen, size_t expectedSize, std::vector<uint8_t>& outDecompressed) {
     outDecompressed.clear();
     if (!src || srcLen == 0 || expectedSize == 0) return (expectedSize == 0);
 
+#ifdef _WIN32
     DECOMPRESSOR_HANDLE dec = GetXpressCache().GetDecomp();
     if (!dec) {
         return InflateBuffer(src, srcLen, expectedSize, outDecompressed);
@@ -804,6 +832,9 @@ bool Compressor::XpressHuffDecompress(const void* src, size_t srcLen, size_t exp
         return false;
     }
     return true;
+#else
+    return InflateBuffer(src, srcLen, expectedSize, outDecompressed);
+#endif
 }
 
 bool Compressor::IsPDIImage(const std::filesystem::path& archivePath, PDIHeader* outHeader, const std::string& password) {
@@ -916,7 +947,11 @@ bool Compressor::CreateArchiveEx(
             break;
         case CompressionLevel::Fast:
             targetBlockSize = 2u * 1024u * 1024u;
+#ifdef _WIN32
             primaryCodec = PDICodecId::XpressHuff;
+#else
+            primaryCodec = PDICodecId::Deflate;
+#endif
             numCompWorkers = std::min<size_t>(hw, 8);
             break;
         case CompressionLevel::Standard:
@@ -1977,6 +2012,7 @@ static bool ExtractArchiveExImpl(
                         // Pre-create multi-block target file & mutex cleanly
                         rf.writeMutex = std::make_unique<std::mutex>();
                         rf.pendingExtents.store(rf.extentIndices.size());
+#ifdef _WIN32
                         std::wstring wPath = rf.targetPath.wstring();
                         HANDLE hFile = CreateFileW(wPath.c_str(), GENERIC_WRITE, FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
                         if (hFile != INVALID_HANDLE_VALUE) {
@@ -1986,6 +2022,15 @@ static bool ExtractArchiveExImpl(
                             SetEndOfFile(hFile);
                             CloseHandle(hFile);
                         }
+#else
+                        {
+                            int fd = ::open(rf.targetPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                            if (fd >= 0) {
+                                (void)::ftruncate(fd, static_cast<off_t>(rf.fileSize));
+                                ::close(fd);
+                            }
+                        }
+#endif
                         for (size_t ei : rf.extentIndices) {
                             const auto& ext = extentDir[ei];
                             const auto& cloc = chunkDir[ext.chunkId];
@@ -2113,6 +2158,7 @@ static bool ExtractArchiveExImpl(
                                     auto& rf = rfList[mj.fileIdx];
                                     if (mj.offsetInBlock + mj.length <= blockRaw.size()) {
                                         std::lock_guard<std::mutex> flk(*rf.writeMutex);
+#ifdef _WIN32
                                         std::wstring wPath = rf.targetPath.wstring();
                                         HANDLE hFile = CreateFileW(wPath.c_str(), GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
                                         if (hFile != INVALID_HANDLE_VALUE) {
@@ -2123,6 +2169,15 @@ static bool ExtractArchiveExImpl(
                                             WriteFile(hFile, blockRaw.data() + mj.offsetInBlock, mj.length, &actual, NULL);
                                             CloseHandle(hFile);
                                         }
+#else
+                                        {
+                                            int fd = ::open(rf.targetPath.c_str(), O_WRONLY);
+                                            if (fd >= 0) {
+                                                (void)::pwrite(fd, blockRaw.data() + mj.offsetInBlock, mj.length, static_cast<off_t>(mj.fileOffset));
+                                                ::close(fd);
+                                            }
+                                        }
+#endif
                                     }
 
                                     uint64_t bDoneNow = bytesDoneAtomic.fetch_add(mj.length) + mj.length;

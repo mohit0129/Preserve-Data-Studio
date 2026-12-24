@@ -40,81 +40,103 @@ class _BackupModeCardState extends State<BackupModeCard> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedScale(
-        scale: _hovered && !active ? 1.01 : 1.0,
-        duration: const Duration(milliseconds: 140),
+        scale: _hovered && !active ? 1.02 : 1.0,
+        duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: widget.onTap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              decoration: BoxDecoration(
-                color: active
-                    ? widget.accentColor.withValues(alpha: 0.12)
-                    : (_hovered ? pal.cardElevated : pal.cardBg),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
+        child: AspectRatio(
+          aspectRatio: 1.08,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: widget.onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+                decoration: BoxDecoration(
                   color: active
-                      ? widget.accentColor.withValues(alpha: 0.75)
-                      : (_hovered
-                          ? widget.accentColor.withValues(alpha: 0.4)
-                          : pal.borderSubtle),
-                  width: active ? 1.6 : 1,
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        widget.icon,
-                        size: 18,
-                        color: active ? widget.accentColor : pal.textSecondary,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          widget.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: active
-                                ? pal.textPrimary
-                                : pal.textPrimary.withValues(alpha: 0.9),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
+                      ? widget.accentColor.withValues(alpha: 0.12)
+                      : (_hovered ? pal.cardElevated : pal.cardBg),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: active
+                        ? widget.accentColor.withValues(alpha: 0.75)
+                        : (_hovered
+                            ? widget.accentColor.withValues(alpha: 0.65)
+                            : pal.borderSubtle),
+                    width: active ? 1.6 : (_hovered ? 1.4 : 1),
+                  ),
+                  boxShadow: (_hovered || active)
+                      ? [
+                          BoxShadow(
+                            color: widget.accentColor.withValues(alpha: 0.14),
+                            blurRadius: 14,
+                            offset: const Offset(0, 6),
                           ),
-                        ),
-                      ),
-                      if (widget.recommended) ...[
-                        const SizedBox(width: 8),
-                        PillBadge(
+                        ]
+                      : const [],
+                ),
+                child: Stack(
+                  children: [
+                    if (widget.recommended)
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        child: PillBadge(
                           text: Localization.instance.tr('WIZ_RECOMMENDED'),
-                          bgColor: widget.accentColor.withValues(alpha: 0.16),
+                          bgColor: widget.accentColor.withValues(alpha: 0.14),
                           textColor: widget.accentColor,
                         ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    widget.subtitle,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: active ? pal.textPrimary : pal.textMuted,
-                      fontSize: 12,
-                      height: 1.3,
+                      ),
+                    Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 58,
+                            height: 58,
+                            decoration: BoxDecoration(
+                              color:
+                                  widget.accentColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Icon(
+                              widget.icon,
+                              size: 34,
+                              color: widget.accentColor,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            widget.title,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: pal.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.subtitle,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: active ? pal.textPrimary : pal.textMuted,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

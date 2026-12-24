@@ -3,10 +3,14 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef _WIN32
 #ifdef PDS_BUILD_DLL
 #define PDS_API __declspec(dllexport)
 #else
 #define PDS_API __declspec(dllimport)
+#endif
+#else
+#define PDS_API __attribute__((visibility("default")))
 #endif
 
 #ifdef __cplusplus

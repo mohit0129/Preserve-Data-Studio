@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -1596,3 +1597,6 @@ std::string SystemImageEngine::VerifyToJson(const SystemImageVerifyResult& v) {
 }
 
 } // namespace PreserveData
+#else
+#include "../platform/posix/SystemImageEnginePosix.inc"
+#endif

@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -3169,3 +3170,6 @@ ToolActionResult SystemTools::ConfigurePxeFirewallRules(int tftpPort, int dhcpPo
 }
 
 } // namespace PreserveData
+#else
+#include "../platform/posix/SystemToolsPosix.inc"
+#endif

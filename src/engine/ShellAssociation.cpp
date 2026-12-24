@@ -1,6 +1,8 @@
 #include "ShellAssociation.hpp"
 #include "ExtData.hpp"
+#include "PlatformCompat.hpp"
 #include "../../third_party/json/json.hpp"
+#ifdef _WIN32
 #include <shlobj.h>
 #include <shellapi.h>
 #include <commctrl.h>
@@ -71,7 +73,7 @@ std::string ExtractGitHubOwnerRepo(const std::string& githubUrl, const std::stri
     if (!r.empty()) return r;
     r = tryParse(downloadUrl);
     if (!r.empty()) return r;
-    return "mohit0129/Preserve-Data-Studio";
+    return ExtDataGenerated::kGithubRepo;
 }
 
 std::string FileNameFromUrl(const std::string& url) {
@@ -181,8 +183,8 @@ bool DownloadFileWithProgress(
         outError = "Invalid installer download URL.";
         return false;
     }
-    if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) {
-        outError = "Unsupported download URL scheme.";
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS) {
+        outError = "Refusing insecure (non-HTTPS) installer download URL.";
         return false;
     }
 
@@ -290,6 +292,9 @@ bool DownloadFileWithProgress(
                         } else if (ok && received == 0) {
                             ok = false;
                             outError = "Downloaded installer file was empty.";
+                        } else if (ok && totalBytes > 0 && received != totalBytes) {
+                            ok = false;
+                            outError = "Downloaded installer was incomplete.";
                         }
                     }
                 }
@@ -325,16 +330,55 @@ std::wstring PowerShellEscapeSingleQuoted(const std::wstring& s) {
     return out;
 }
 
-bool InstallDownloadedPackage(const std::filesystem::path& filePath, const std::wstring& targetFilePath, std::string& outError) {
+bool TryDeleteInstallerFile(const std::filesystem::path& filePath) {
+    std::error_code ec;
+    SetFileAttributesW(filePath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    for (int i = 0; i < 10; ++i) {
+        if (!std::filesystem::exists(filePath, ec)) return true;
+        if (DeleteFileW(filePath.c_str()) || std::filesystem::remove(filePath, ec)) {
+            return true;
+        }
+        Sleep(250);
+    }
+    MoveFileExW(filePath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    return false;
+}
+
+bool InstallDownloadedPackage(const std::filesystem::path& filePath, const std::wstring& targetFilePath, bool& outUserCancelled, std::string& outError) {
+    outUserCancelled = false;
     std::wstring ext = ToLowerWide(filePath.extension().wstring());
     if (ext == L".exe") {
-        HINSTANCE res = ShellExecuteW(NULL, L"open", filePath.c_str(), NULL,
-                                      filePath.parent_path().c_str(), SW_SHOWNORMAL);
-        if (reinterpret_cast<intptr_t>(res) <= 32) {
-            outError = "Failed to launch the downloaded installer.";
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = L"open";
+        sei.lpFile = filePath.c_str();
+        std::wstring parentDir = filePath.parent_path().wstring();
+        sei.lpDirectory = parentDir.empty() ? nullptr : parentDir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+
+        if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+            outError = "Failed to launch the downloaded GitHub installer.";
             return false;
         }
-        return true;
+
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(sei.hProcess, &exitCode);
+        CloseHandle(sei.hProcess);
+
+        const bool appInstalled = !ShellAssociation::FindInstalledAppExecutable().empty();
+        if (exitCode == 0 && appInstalled) {
+            TryDeleteInstallerFile(filePath);
+            return true;
+        }
+        if (exitCode == 2) {
+            outUserCancelled = true;
+            outError = "Installation was cancelled.";
+            return false;
+        }
+        outError = "Installer exited before completing installation (exit code " + std::to_string(exitCode) + ").";
+        return false;
     }
 
     if (ext == L".zip") {
@@ -383,6 +427,7 @@ bool InstallDownloadedPackage(const std::filesystem::path& filePath, const std::
             outError = "Archive extracted, but PreserveDataStudio.exe was not found inside it.";
             return false;
         }
+        TryDeleteInstallerFile(filePath);
         std::wstring args = targetFilePath.empty() ? L"" : (L"\"" + targetFilePath + L"\"");
         ShellExecuteW(NULL, L"open", installedExe.c_str(),
                       args.empty() ? NULL : args.c_str(),
@@ -433,10 +478,11 @@ HRESULT CALLBACK DownloadProgressCallback(HWND hwnd, UINT msg, WPARAM /*wParam*/
             return S_OK;
         }
         if (ctx->installing.load()) {
+            SendMessageW(hwnd, TDM_ENABLE_BUTTON, IDCANCEL, FALSE);
             SendMessageW(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, TRUE, 0);
             SendMessageW(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
             SendMessageW(hwnd, TDM_SET_ELEMENT_TEXT, TDE_CONTENT,
-                         reinterpret_cast<LPARAM>(L"Installing Preserve Data Studio..."));
+                         reinterpret_cast<LPARAM>(L"Running GitHub installer... The installer file will be deleted automatically once installed."));
         } else if (ctx->total.load() > 0) {
             int pct = ctx->percent.load();
             SendMessageW(hwnd, TDM_SET_MARQUEE_PROGRESS_BAR, FALSE, 0);
@@ -479,7 +525,9 @@ void DownloadAndInstallSoftware(const NotInstalledPromptInfo& info, const std::w
         }
 
         ctx.installing.store(true);
-        if (!InstallDownloadedPackage(destPath, ctx.targetFilePath, err)) {
+        bool userCancelled = false;
+        if (!InstallDownloadedPackage(destPath, ctx.targetFilePath, userCancelled, err)) {
+            if (userCancelled) ctx.cancelled.store(true);
             ctx.errorMsg = err;
             ctx.succeeded.store(false);
             ctx.done.store(true);
@@ -570,6 +618,47 @@ std::filesystem::path ShellAssociation::GetCurrentExecutablePath() {
     return std::filesystem::path(buffer);
 }
 
+std::filesystem::path ShellAssociation::DeployPersistentGuardExecutable(const std::filesystem::path& sourceGuardExe) {
+    std::error_code ec;
+    if (sourceGuardExe.empty() || !std::filesystem::exists(sourceGuardExe, ec) ||
+        !std::filesystem::is_regular_file(sourceGuardExe, ec)) {
+        return {};
+    }
+
+    auto tryDeployTo = [&](const wchar_t* envVar) -> std::filesystem::path {
+        wchar_t baseBuf[MAX_PATH] = {0};
+        DWORD len = GetEnvironmentVariableW(envVar, baseBuf, MAX_PATH);
+        if (len == 0 || len >= MAX_PATH) return {};
+
+        std::filesystem::path guardDir = std::filesystem::path(baseBuf) / L"PreserveDataStudio" / L"Guard";
+        std::filesystem::path destExe = guardDir / L"PreserveDataGuard.exe";
+        std::filesystem::create_directories(guardDir, ec);
+        if (ec) {
+            ec.clear();
+            return {};
+        }
+
+        if (_wcsicmp(sourceGuardExe.c_str(), destExe.c_str()) == 0) {
+            return destExe;
+        }
+        if (CopyFileW(sourceGuardExe.c_str(), destExe.c_str(), FALSE)) {
+            return destExe;
+        }
+        // If already present (e.g., locked because Guard itself is running), keep existing copy
+        if (std::filesystem::exists(destExe, ec) && std::filesystem::is_regular_file(destExe, ec)) {
+            return destExe;
+        }
+        return {};
+    };
+
+    // Prefer ProgramData (machine-wide, survives uninstall); fall back to LocalAppData for standard users.
+    std::filesystem::path deployed = tryDeployTo(L"ProgramData");
+    if (!deployed.empty()) return deployed;
+    deployed = tryDeployTo(L"LOCALAPPDATA");
+    if (!deployed.empty()) return deployed;
+    return sourceGuardExe;
+}
+
 std::filesystem::path ShellAssociation::FindInstalledAppExecutable(const std::filesystem::path& guardDir) {
     std::error_code ec;
     std::filesystem::path base = guardDir.empty() ? GetCurrentExecutablePath().parent_path() : guardDir;
@@ -590,14 +679,14 @@ std::filesystem::path ShellAssociation::FindInstalledAppExecutable(const std::fi
         }
     }
 
-    std::wstring regPath = ReadRegistryString(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PreserveDataStudio.exe", L"");
-    if (regPath.empty()) {
-        regPath = ReadRegistryString(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PreserveDataStudio.exe", L"");
-    }
-    if (!regPath.empty()) {
-        std::filesystem::path p(regPath);
-        if (std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec)) {
-            return p;
+    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+        std::wstring regPath = ReadRegistryString(
+            root, L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PreserveDataStudio.exe", L"");
+        if (!regPath.empty()) {
+            std::filesystem::path p(regPath);
+            if (std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec)) {
+                return p;
+            }
         }
     }
     return {};
@@ -619,12 +708,13 @@ bool ShellAssociation::RegisterFileType() {
     }
 
     std::filesystem::path guardExe = exeDir / L"PreserveDataGuard.exe";
-    std::filesystem::path handlerExe = (std::filesystem::exists(guardExe, ec) && std::filesystem::is_regular_file(guardExe, ec))
-        ? guardExe
-        : appExe;
+    std::filesystem::path handlerExe = appExe;
+    if (std::filesystem::exists(guardExe, ec) && std::filesystem::is_regular_file(guardExe, ec)) {
+        handlerExe = DeployPersistentGuardExecutable(guardExe);
+    }
 
     std::wstring handlerStr = handlerExe.wstring();
-    std::wstring iconStr = appExe.wstring() + L",0";
+    std::wstring iconStr = handlerStr + L",0";
     std::wstring openCommand = L"\"" + handlerStr + L"\" \"%1\"";
     std::wstring verifyCommand = L"\"" + handlerStr + L"\" --verify \"%1\"";
 
@@ -673,11 +763,13 @@ NotInstalledPromptInfo ShellAssociation::BuildNotInstalledPromptInfo(const std::
 
 NotInstalledPromptInfo ShellAssociation::BuildNotInstalledPromptInfoFor(const ExtDataInfo& ext, const std::wstring& /*targetFilePath*/) {
     NotInstalledPromptInfo info;
-    info.title = L"Preserve Data Studio";
-    info.mainInstruction = L"Preserve Data Studio was not found on this system.";
-    info.bodyText = L"Preserve Data Studio is not installed in this system, only the software can restore this exclusive backup archive format. Please install the software and try again later.";
-    info.downloadButtonLabel = L"Install Software";
-    info.laterButtonLabel = L"Install and Backup Later";
+    info.title = ExtData::Utf8ToWide(ext.notInstalledTitle.empty() ? ext.appName : ext.notInstalledTitle);
+    info.mainInstruction = ExtData::Utf8ToWide(ext.notInstalledMainInstruction.empty()
+        ? (ext.appName + " was not found on this system.")
+        : ext.notInstalledMainInstruction);
+    info.bodyText = ExtData::Utf8ToWide(ext.notInstalledMessage);
+    info.downloadButtonLabel = ExtData::Utf8ToWide(ext.downloadButtonLabel.empty() ? "Install Software" : ext.downloadButtonLabel);
+    info.laterButtonLabel = ExtData::Utf8ToWide(ext.notInstalledLaterButtonLabel.empty() ? "Install and Backup Later" : ext.notInstalledLaterButtonLabel);
     info.downloadUrl = ExtData::Utf8ToWide(ext.downloadUrl.empty() ? ext.websiteUrl : ext.downloadUrl);
     info.githubUrl = ExtData::Utf8ToWide(ext.githubUrl);
     info.websiteUrl = ExtData::Utf8ToWide(ext.websiteUrl);
@@ -740,3 +832,169 @@ void ShellAssociation::ShowAppNotFoundDialog(const std::wstring& targetFilePath)
 }
 
 } // namespace PreserveData
+#else
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <vector>
+
+namespace PreserveData {
+
+std::filesystem::path ShellAssociation::GetCurrentExecutablePath() {
+    return Platform::GetCurrentExecutablePath();
+}
+
+std::filesystem::path ShellAssociation::DeployPersistentGuardExecutable(const std::filesystem::path& sourceGuardExe) {
+    return sourceGuardExe;
+}
+
+std::filesystem::path ShellAssociation::FindInstalledAppExecutable(const std::filesystem::path& guardDir) {
+    std::error_code ec;
+    std::filesystem::path base = guardDir.empty() ? GetCurrentExecutablePath().parent_path() : guardDir;
+#ifdef __APPLE__
+    std::vector<std::filesystem::path> candidates = {
+        base / "preserve_data_studio",
+        "/Applications/Preserve Data Studio.app/Contents/MacOS/preserve_data_studio",
+        Platform::GetHomeDirectory() / "Applications" / "Preserve Data Studio.app" / "Contents" / "MacOS" / "preserve_data_studio",
+    };
+#else
+    std::vector<std::filesystem::path> candidates = {
+        base / "preserve_data_studio",
+        "/usr/local/bin/preserve_data_studio",
+        "/usr/bin/preserve_data_studio",
+        Platform::GetHomeDirectory() / ".local" / "bin" / "preserve_data_studio",
+    };
+#endif
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c, ec) && std::filesystem::is_regular_file(c, ec)) {
+            return c;
+        }
+    }
+    return {};
+}
+
+bool ShellAssociation::RegisterFileType() {
+#ifdef __APPLE__
+    // macOS registers .pdi UTI / CFBundleDocumentTypes through the app bundle Info.plist.
+    return !FindInstalledAppExecutable().empty();
+#else
+    std::filesystem::path exePath = FindInstalledAppExecutable();
+    if (exePath.empty()) exePath = GetCurrentExecutablePath();
+    auto dataHome = Platform::GetEnvString("XDG_DATA_HOME");
+    std::filesystem::path shareDir = dataHome.empty()
+        ? (Platform::GetHomeDirectory() / ".local" / "share")
+        : std::filesystem::path(dataHome);
+
+    std::error_code ec;
+    auto mimeDir = shareDir / "mime" / "packages";
+    auto appsDir = shareDir / "applications";
+    std::filesystem::create_directories(mimeDir, ec);
+    std::filesystem::create_directories(appsDir, ec);
+
+    std::ofstream mimeOut(mimeDir / "preservedata-pdi.xml", std::ios::binary | std::ios::trunc);
+    if (mimeOut.is_open()) {
+        mimeOut << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n"
+                << "  <mime-type type=\"application/x-preservedata-backup\">\n"
+                << "    <comment>Preserve Data Backup file</comment>\n"
+                << "    <glob pattern=\"*.pdi\"/>\n"
+                << "  </mime-type>\n"
+                << "</mime-info>\n";
+    }
+
+    std::ofstream deskOut(appsDir / "preservedata-studio.desktop", std::ios::binary | std::ios::trunc);
+    if (deskOut.is_open()) {
+        deskOut << "[Desktop Entry]\n"
+                << "Type=Application\n"
+                << "Name=Preserve Data Studio\n"
+                << "Exec=\"" << exePath.string() << "\" %f\n"
+                << "Terminal=false\n"
+                << "Categories=Utility;System;Archiving;\n"
+                << "MimeType=application/x-preservedata-backup;\n";
+    }
+
+    (void)std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str());
+    (void)std::system("xdg-mime default preservedata-studio.desktop application/x-preservedata-backup >/dev/null 2>&1");
+    return true;
+#endif
+}
+
+bool ShellAssociation::UnregisterFileType() {
+#ifdef __APPLE__
+    return true;
+#else
+    auto dataHome = Platform::GetEnvString("XDG_DATA_HOME");
+    std::filesystem::path shareDir = dataHome.empty()
+        ? (Platform::GetHomeDirectory() / ".local" / "share")
+        : std::filesystem::path(dataHome);
+    std::error_code ec;
+    std::filesystem::remove(shareDir / "mime" / "packages" / "preservedata-pdi.xml", ec);
+    std::filesystem::remove(shareDir / "applications" / "preservedata-studio.desktop", ec);
+    (void)std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str());
+    return true;
+#endif
+}
+
+bool ShellAssociation::IsFileTypeRegistered() {
+#ifdef __APPLE__
+    return !FindInstalledAppExecutable().empty();
+#else
+    auto dataHome = Platform::GetEnvString("XDG_DATA_HOME");
+    std::filesystem::path shareDir = dataHome.empty()
+        ? (Platform::GetHomeDirectory() / ".local" / "share")
+        : std::filesystem::path(dataHome);
+    std::error_code ec;
+    return std::filesystem::exists(shareDir / "applications" / "preservedata-studio.desktop", ec);
+#endif
+}
+
+NotInstalledPromptInfo ShellAssociation::BuildNotInstalledPromptInfo(const std::wstring& targetFilePath) {
+    return BuildNotInstalledPromptInfoFor(ExtData::Instance().GetFresh(), targetFilePath);
+}
+
+NotInstalledPromptInfo ShellAssociation::BuildNotInstalledPromptInfoFor(const ExtDataInfo& ext, const std::wstring& /*targetFilePath*/) {
+    NotInstalledPromptInfo info;
+    info.title = Platform::Utf8ToWide(ext.notInstalledTitle.empty() ? ext.appName : ext.notInstalledTitle);
+    info.mainInstruction = Platform::Utf8ToWide(ext.notInstalledMainInstruction.empty()
+        ? (ext.appName + " was not found on this system.")
+        : ext.notInstalledMainInstruction);
+    info.bodyText = Platform::Utf8ToWide(ext.notInstalledMessage);
+    info.downloadButtonLabel = Platform::Utf8ToWide(ext.downloadButtonLabel.empty() ? "Install Software" : ext.downloadButtonLabel);
+    info.laterButtonLabel = Platform::Utf8ToWide(ext.notInstalledLaterButtonLabel.empty() ? "Install and Backup Later" : ext.notInstalledLaterButtonLabel);
+    info.downloadUrl = Platform::Utf8ToWide(ext.downloadUrl.empty() ? ext.websiteUrl : ext.downloadUrl);
+    info.githubUrl = Platform::Utf8ToWide(ext.githubUrl);
+    info.websiteUrl = Platform::Utf8ToWide(ext.websiteUrl);
+    info.supportEmail = Platform::Utf8ToWide(ext.supportEmail);
+    return info;
+}
+
+void ShellAssociation::ShowAppNotFoundDialog(const std::wstring& targetFilePath) {
+    auto info = BuildNotInstalledPromptInfo(targetFilePath);
+    std::string heading = Platform::WideToUtf8(info.mainInstruction);
+    std::string body = Platform::WideToUtf8(info.bodyText);
+    std::string url = Platform::WideToUtf8(info.downloadUrl);
+#ifdef __APPLE__
+    std::string script = "osascript -e 'display dialog " + Platform::ShellEscapeSingleQuoted(heading + "\\n\\n" + body) +
+        " with title \"Preserve Data Studio\" buttons {\"Install and Backup Later\", \"Install Software\"} default button 2 with icon caution' 2>/dev/null";
+    FILE* fp = popen(script.c_str(), "r");
+    if (fp) {
+        char buf[256]{};
+        std::string out;
+        while (fgets(buf, sizeof(buf), fp)) out += buf;
+        pclose(fp);
+        if (out.find("Install Software") != std::string::npos && !url.empty()) {
+            (void)std::system(("open " + Platform::ShellEscapeSingleQuoted(url) + " >/dev/null 2>&1 &").c_str());
+        }
+    }
+#else
+    std::string cmd = "zenity --question --title=\"Preserve Data Studio\" --ok-label=\"Install Software\" --cancel-label=\"Install and Backup Later\" --text=" +
+        Platform::ShellEscapeSingleQuoted(heading + "\n\n" + body) + " >/dev/null 2>&1";
+    int rc = std::system(cmd.c_str());
+    if (rc == 0 && !url.empty()) {
+        (void)std::system(("xdg-open " + Platform::ShellEscapeSingleQuoted(url) + " >/dev/null 2>&1 &").c_str());
+    }
+#endif
+}
+
+} // namespace PreserveData
+#endif

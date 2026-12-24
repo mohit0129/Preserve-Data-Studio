@@ -103,18 +103,35 @@ typedef _SaveFileDlgDart = Pointer<Uint8> Function(
 
 DynamicLibrary _openEngineLibrary() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
-  final candidates = [
-    '$exeDir\\preserve_engine.dll',
-    '${Directory.current.path}\\build\\Release\\preserve_engine.dll',
-    '${Directory.current.path}\\..\\build\\Release\\preserve_engine.dll',
-    'preserve_engine.dll',
+  final sep = Platform.pathSeparator;
+  final libName = Platform.isWindows
+      ? 'preserve_engine.dll'
+      : (Platform.isMacOS
+          ? 'libpreserve_engine.dylib'
+          : 'libpreserve_engine.so');
+  final osDir = Platform.isWindows
+      ? 'windows'
+      : (Platform.isMacOS ? 'macos' : 'linux');
+  final candidates = <String>[
+    '$exeDir$sep$libName',
+    if (Platform.isLinux) '$exeDir${sep}lib$sep$libName',
+    if (Platform.isMacOS) '$exeDir$sep..${sep}Frameworks$sep$libName',
+    '${Directory.current.path}${sep}build$sep$osDir${sep}Release$sep$libName',
+    '${Directory.current.path}${sep}build$sep$osDir$sep$libName',
+    '${Directory.current.path}$sep..${sep}build$sep$osDir${sep}Release$sep$libName',
+    '${Directory.current.path}$sep..${sep}build$sep$osDir$sep$libName',
+    '${Directory.current.path}${sep}build${sep}Release$sep$libName',
+    '${Directory.current.path}${sep}build$sep$libName',
+    '${Directory.current.path}$sep..${sep}build${sep}Release$sep$libName',
+    '${Directory.current.path}$sep..${sep}build$sep$libName',
+    libName,
   ];
   for (final path in candidates) {
     if (File(path).existsSync()) {
       return DynamicLibrary.open(path);
     }
   }
-  return DynamicLibrary.open('preserve_engine.dll');
+  return DynamicLibrary.open(libName);
 }
 
 class EngineBridge {

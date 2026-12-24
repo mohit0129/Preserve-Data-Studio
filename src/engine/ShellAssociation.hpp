@@ -2,7 +2,9 @@
 
 #include <string>
 #include <filesystem>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace PreserveData {
 
@@ -31,6 +33,10 @@ public:
 
     // Checks if the .pdi file extension is currently registered
     static bool IsFileTypeRegistered();
+
+    // Copies PreserveDataGuard.exe into a persistent directory that survives app uninstall
+    // so double-clicking .pdi files still warns when Preserve Data Studio is not installed.
+    static std::filesystem::path DeployPersistentGuardExecutable(const std::filesystem::path& sourceGuardExe);
 
     // Finds installed PreserveDataStudio.exe near guardDir or Windows App Paths registry
     static std::filesystem::path FindInstalledAppExecutable(const std::filesystem::path& guardDir = {});

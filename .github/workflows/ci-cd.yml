@@ -149,6 +149,12 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "build_version=$buildVersion"
 
+      - name: Sync & verify ExtData metadata
+        shell: pwsh
+        run: |
+          & .\scripts\sync_extdata.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run C++ Engine Build & CTest Suite
         shell: pwsh
         run: |
@@ -161,11 +167,11 @@ jobs:
               $cmakeExe = Join-Path $binDir "cmake.exe"
               $ctestExe = Join-Path $binDir "ctest.exe"
           }
-          & $cmakeExe -S . -B build -A x64 -DBUILD_IMGUI_APP=OFF
+          & $cmakeExe -S . -B build/windows -A x64 -DBUILD_IMGUI_APP=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $cmakeExe --build build --config Release --target test_engine --parallel
+          & $cmakeExe --build build/windows --config Release --target test_engine --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $ctestExe --test-dir build -C Release --output-on-failure
+          & $ctestExe --test-dir build/windows -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Flutter Static Analysis & Widget Tests
@@ -192,14 +198,14 @@ jobs:
         if: steps.meta.outputs.should_release == 'true'
         shell: pwsh
         run: |
-          & .\scripts\ci_build_release.ps1 -Version "${{ steps.meta.outputs.build_version }}" -Configuration Release -SkipTests
+          & .\scripts\ci_build_release.ps1 -Version "${{ steps.meta.outputs.build_version }}" -Configuration Release -BuildDir "build/windows" -DistDir "dist/windows" -SkipTests
 
       - name: Upload CTest log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ctest-logs
-          path: build/Testing/Temporary/LastTest.log
+          name: ctest-logs-windows
+          path: build/windows/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -208,39 +214,58 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PreserveDataStudio-windows-x64
-          path: dist/*
+          path: dist/windows/*
           if-no-files-found: error
           retention-days: 14
 
   release:
     name: Publish GitHub Release
-    needs: build-and-test
+    needs: [build-and-test, build-linux, build-macos]
     if: needs.build-and-test.outputs.should_release == 'true'
     runs-on: windows-latest
 
     steps:
-      - name: Download verified release artifacts
+      - name: Download verified release artifacts (Windows, Linux, macOS)
         uses: actions/download-artifact@v4
         with:
           name: PreserveDataStudio-windows-x64
-          path: dist
+          path: dist/windows
+
+      - name: Download Linux release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: PreserveDataStudio-linux-x64
+          path: dist/linux
+
+      - name: Download macOS release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: PreserveDataStudio-macos
+          path: dist/macos
 
       - name: Prepare release notes
         shell: pwsh
         run: |
           $tag = "${{ needs.build-and-test.outputs.release_tag }}"
-          $zipName = "${{ needs.build-and-test.outputs.zip_name }}"
-          $checksums = Get-Content -Path "dist/SHA256SUMS.txt" -Raw
+          $winName = "${{ needs.build-and-test.outputs.zip_name }}"
+          $winSha = (Get-Content -Path "dist/windows/SHA256SUMS.txt" -Raw -ErrorAction SilentlyContinue)
+          $linuxSha = (Get-Content -Path "dist/linux/LINUX_SHA256.txt" -Raw -ErrorAction SilentlyContinue)
+          $macSha = (Get-Content -Path "dist/macos/MACOS_SHA256.txt" -Raw -ErrorAction SilentlyContinue)
+          $linuxFile = (Get-ChildItem -Path "dist/linux" -Filter "*.tar.gz" | Select-Object -First 1).Name
+          $macFile = (Get-ChildItem -Path "dist/macos" -Filter "*.dmg" | Select-Object -First 1).Name
+          $allChecksums = @($winSha, $linuxSha, $macSha) | Where-Object { $_ } | ForEach-Object { $_.Trim() }
 
           $notes = @(
               "## Preserve Data Studio $tag",
               "",
-              "### Downloads (Windows x64)",
-              "- **Portable Application Package:** ``$zipName`` - Extract the archive and launch ``bin\PreserveDataStudio.exe`` (includes the C++20 ``preserve_engine.dll``, Flutter runtime, ``resources\``, and ``register_association.bat`` for ``.pdi`` file association).",
+              "### Downloads",
+              "- **Windows x64 (Setup Installer):** ``$winName``",
+              "- **Linux x64:** ``$linuxFile``",
+              "- **macOS:** ``$macFile``",
               "",
-              "### SHA-256 Checksum",
+              "### SHA-256 Checksums",
               '```text',
-              $checksums.Trim(),
+              ($allChecksums -join "`n"),
               '```'
           ) -join "`n"
 
@@ -258,4 +283,109 @@ jobs:
           make_latest: ${{ needs.build-and-test.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           fail_on_unmatched_files: true
           files: |
-            dist/*
+            dist/windows/*
+            dist/linux/*
+            dist/macos/*
+
+  build-linux:
+    name: Build & Test (Linux x64)
+    needs: build-and-test
+    if: always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libssl-dev libcurl4-openssl-dev liblzma-dev zenity
+
+      - name: Setup Flutter Linux SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build & test C++ engine (Linux)
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build/linux --target preserve_engine PreserveDataEngine test_engine --parallel
+          ctest --test-dir build/linux --output-on-failure
+
+      - name: Build Flutter Linux Release bundle
+        working-directory: flutter_ui
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter build linux --release --no-tree-shake-icons
+
+      - name: Package Linux tar.gz artifact
+        run: |
+          VER="${{ needs.build-and-test.outputs.build_version }}"
+          if [ -z "$VER" ]; then VER="dev"; fi
+          mkdir -p dist/linux
+          OUT="PreserveDataStudio-${VER}-linux-x64.tar.gz"
+          tar -czf "dist/linux/${OUT}" -C flutter_ui/build/linux/x64/release/bundle .
+          (cd dist/linux && sha256sum "${OUT}" > LINUX_SHA256.txt)
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PreserveDataStudio-linux-x64
+          path: dist/linux/*
+          retention-days: 14
+
+  build-macos:
+    name: Build & Test (macOS)
+    needs: build-and-test
+    if: always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped')
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install macOS dependencies
+        run: |
+          brew install openssl@3 cmake ninja curl
+
+      - name: Setup Flutter macOS SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build & test C++ engine (macOS)
+        run: |
+          OPENSSL_ROOT="$(brew --prefix openssl@3)"
+          cmake -S . -B build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" -DBUILD_TESTING=ON
+          cmake --build build/macos --target preserve_engine PreserveDataEngine test_engine --parallel
+          ctest --test-dir build/macos --output-on-failure
+
+      - name: Build Flutter macOS Release app
+        working-directory: flutter_ui
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release --no-tree-shake-icons
+
+      - name: Bundle native engine into .app & create DMG
+        run: |
+          VER="${{ needs.build-and-test.outputs.build_version }}"
+          if [ -z "$VER" ]; then VER="dev"; fi
+          APP_DIR="flutter_ui/build/macos/Build/Products/Release/preserve_data_studio.app"
+          mkdir -p "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/MacOS" dist/macos
+          cp build/macos/libpreserve_engine.dylib "$APP_DIR/Contents/Frameworks/"
+          cp build/macos/PreserveDataEngine "$APP_DIR/Contents/MacOS/"
+          OUT="PreserveDataStudio-${VER}-macos.dmg"
+          hdiutil create -volname "Preserve Data Studio" -srcfolder "$APP_DIR" -ov -format UDZO "dist/macos/${OUT}"
+          (cd dist/macos && shasum -a 256 "${OUT}" > MACOS_SHA256.txt)
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PreserveDataStudio-macos
+          path: dist/macos/*
+          retention-days: 14

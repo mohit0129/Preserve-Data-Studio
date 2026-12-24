@@ -33,6 +33,17 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    HWND hwnd = this->GetHandle();
+    if (hwnd) {
+      // Bring window cleanly above every other opened app on startup without locking topmost.
+      ::ShowWindow(hwnd, SW_SHOW);
+      ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      ::SetForegroundWindow(hwnd);
+      ::BringWindowToTop(hwnd);
+      ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE);
+    }
   });
 
   flutter_controller_->ForceRedraw();
