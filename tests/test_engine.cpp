@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -6,6 +7,13 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
 #include <iostream>
 #include <fstream>
 #include <filesystem>
@@ -1153,10 +1161,28 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
         PxeServerStatus pSt = SystemTools::Instance().GetPxeStatus();
         assert(pSt.running && pSt.tftpPort > 0 && pSt.dhcpPort > 0);
 
-        SOCKET cliSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        assert(cliSock != INVALID_SOCKET);
+#ifdef _WIN32
+        using TestSock = SOCKET;
+        constexpr TestSock kBadSock = INVALID_SOCKET;
+        using TestSockLen = int;
+        auto closeTestSock = [](TestSock s) { closesocket(s); };
+#else
+        using TestSock = int;
+        constexpr TestSock kBadSock = -1;
+        using TestSockLen = socklen_t;
+        auto closeTestSock = [](TestSock s) { close(s); };
+#endif
+        TestSock cliSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        assert(cliSock != kBadSock);
+#ifdef _WIN32
         DWORD rcvTmo = 3000;
         setsockopt(cliSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTmo), sizeof(rcvTmo));
+#else
+        struct timeval rcvTmo{};
+        rcvTmo.tv_sec = 3;
+        rcvTmo.tv_usec = 0;
+        setsockopt(cliSock, SOL_SOCKET, SO_RCVTIMEO, &rcvTmo, sizeof(rcvTmo));
+#endif
 
         // 1) ProxyDHCP handshake
         std::vector<uint8_t> discover(300, 0);
@@ -1176,7 +1202,7 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
 
         uint8_t dReply[512]{};
         sockaddr_in from{};
-        int flen = sizeof(from);
+        TestSockLen flen = sizeof(from);
         int dn = recvfrom(cliSock, reinterpret_cast<char*>(dReply), sizeof(dReply), 0, reinterpret_cast<sockaddr*>(&from), &flen);
         assert(dn >= 250);
         assert(dReply[0] == 2); // BOOTREPLY
@@ -1204,7 +1230,7 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
         while (true) {
             uint8_t dataBuf[600]{};
             sockaddr_in srvPeer{};
-            int slen = sizeof(srvPeer);
+            TestSockLen slen = sizeof(srvPeer);
             int rn = recvfrom(cliSock, reinterpret_cast<char*>(dataBuf), sizeof(dataBuf), 0, reinterpret_cast<sockaddr*>(&srvPeer), &slen);
             assert(rn >= 4);
             assert(dataBuf[0] == 0 && dataBuf[1] == 3); // DATA
@@ -1231,7 +1257,7 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
         int en = recvfrom(cliSock, reinterpret_cast<char*>(errBuf), sizeof(errBuf), 0, reinterpret_cast<sockaddr*>(&from), &flen);
         assert(en >= 4 && errBuf[0] == 0 && errBuf[1] == 5);
 
-        closesocket(cliSock);
+        closeTestSock(cliSock);
         SystemTools::Instance().StopPxeServer();
         PxeServerStatus finalPxe = SystemTools::Instance().GetPxeStatus();
         assert(!finalPxe.running);
