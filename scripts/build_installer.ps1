@@ -5,7 +5,7 @@
     1. Runs scripts/sync_extdata.ps1 so version, publisher, title, copyright, and Terms match app_info/ExtData.json.
     2. Compiles the native Win32 setup stub (PreserveDataSetupStub.exe) in Release x64 via CMake.
     3. Compresses the clean application payload from bin\ (excluding logs\, config\, app_info\, ExtData.json).
-    4. Appends the ZIP payload + 24-byte PDSINST1 footer to create dist\PreserveDataStudio-<version>-Setup.exe.
+    4. Appends the ZIP payload + 24-byte PDSINST1 footer to create dist\PreserveDataStudio-v<version>-Windows.exe.
     5. Writes SHA-256 checksum to dist\SETUP_SHA256.txt.
 #>
 [CmdletBinding()]
@@ -33,6 +33,7 @@ try {
     $version = ([string]$extJson.shortVersion).Trim()
     if ([string]::IsNullOrWhiteSpace($version)) { $version = "v1.0.0" }
     $safeVersion = $version -replace '[^A-Za-z0-9._-]', '-'
+    $verTag = "v" + ($safeVersion -replace '^[vV]', '')
 
     function Resolve-Abs([string]$p) {
         if ([System.IO.Path]::IsPathRooted($p)) { return [System.IO.Path]::GetFullPath($p) }
@@ -93,7 +94,7 @@ try {
 
     # 4. Append ZIP payload + 24-byte PDSINST1 footer onto setup stub
     Write-Host "[3/3] Packing single-file Setup EXE..."
-    $outExeName = "PreserveDataStudio-$safeVersion-Setup.exe"
+    $outExeName = "PreserveDataStudio-$verTag-Windows.exe"
     $outExePath = Join-Path $distFull $outExeName
     if (Test-Path $outExePath) { Remove-Item -Force $outExePath }
 

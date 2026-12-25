@@ -6,11 +6,11 @@ namespace PreserveData {
 namespace ExtDataGenerated {
 
 inline constexpr const char* kAppName = "Preserve Data Studio";
-inline constexpr const char* kAppDisplayTitle = "Preserve Data Studio V1.3.0";
-inline constexpr const char* kAppVersion = "v1.3.0";
-inline constexpr const char* kShortVersion = "v1.3.0";
-inline constexpr const char* kSemverPlain = "1.3.0";
-inline constexpr const char* kBuildDate = "2026-12-24";
+inline constexpr const char* kAppDisplayTitle = "Preserve Data Studio V1.3.1";
+inline constexpr const char* kAppVersion = "v1.3.1";
+inline constexpr const char* kShortVersion = "v1.3.1";
+inline constexpr const char* kSemverPlain = "1.3.1";
+inline constexpr const char* kBuildDate = "2026-12-25";
 inline constexpr const char* kPublisher = "Preserve Data Software";
 
 inline constexpr const char* kWebsiteUrl = "https://preservedata.studio";

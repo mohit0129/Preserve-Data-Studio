@@ -5,11 +5,11 @@ class ExtDataDefaults {
   const ExtDataDefaults._();
 
   static const String appName = 'Preserve Data Studio';
-  static const String appDisplayTitle = 'Preserve Data Studio V1.3.0';
-  static const String appVersion = 'v1.3.0';
-  static const String shortVersion = 'v1.3.0';
-  static const String semverPlain = '1.3.0';
-  static const String buildDate = '2026-12-24';
+  static const String appDisplayTitle = 'Preserve Data Studio V1.3.1';
+  static const String appVersion = 'v1.3.1';
+  static const String shortVersion = 'v1.3.1';
+  static const String semverPlain = '1.3.1';
+  static const String buildDate = '2026-12-25';
   static const String publisher = 'Preserve Data Software';
 
   static const String websiteUrl = 'https://preservedata.studio';

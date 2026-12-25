@@ -247,21 +247,25 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ needs.build-and-test.outputs.release_tag }}"
-          $winName = "${{ needs.build-and-test.outputs.zip_name }}"
+          $winFile = (Get-ChildItem -Path "dist/windows" -Filter "*-Windows.exe" | Select-Object -First 1).Name
           $winSha = (Get-Content -Path "dist/windows/SHA256SUMS.txt" -Raw -ErrorAction SilentlyContinue)
           $linuxSha = (Get-Content -Path "dist/linux/LINUX_SHA256.txt" -Raw -ErrorAction SilentlyContinue)
           $macSha = (Get-Content -Path "dist/macos/MACOS_SHA256.txt" -Raw -ErrorAction SilentlyContinue)
-          $linuxFile = (Get-ChildItem -Path "dist/linux" -Filter "*.tar.gz" | Select-Object -First 1).Name
-          $macFile = (Get-ChildItem -Path "dist/macos" -Filter "*.dmg" | Select-Object -First 1).Name
+          $linuxAppImageFile = (Get-ChildItem -Path "dist/linux" -Filter "*-Linux.AppImage" | Select-Object -First 1).Name
+          $linuxTarFile = (Get-ChildItem -Path "dist/linux" -Filter "*-Linux.tar.gz" | Select-Object -First 1).Name
+          $macDmgFile = (Get-ChildItem -Path "dist/macos" -Filter "*-macOS.dmg" | Select-Object -First 1).Name
+          $macAppZipFile = (Get-ChildItem -Path "dist/macos" -Filter "*-macOS.app.zip" | Select-Object -First 1).Name
           $allChecksums = @($winSha, $linuxSha, $macSha) | Where-Object { $_ } | ForEach-Object { $_.Trim() }
 
           $notes = @(
               "## Preserve Data Studio $tag",
               "",
               "### Downloads",
-              "- **Windows x64 (Setup Installer):** ``$winName``",
-              "- **Linux x64:** ``$linuxFile``",
-              "- **macOS:** ``$macFile``",
+              "- **Windows x64:** ``Preserve Data Studio $tag - Windows.exe`` (``$winFile``)",
+              "- **Linux x64 (AppImage):** ``Preserve Data Studio $tag - Linux.AppImage`` (``$linuxAppImageFile``)",
+              "- **Linux x64 (Archive):** ``Preserve Data Studio $tag - Linux.tar.gz`` (``$linuxTarFile``)",
+              "- **macOS (Disk Image):** ``Preserve Data Studio $tag - macOS.dmg`` (``$macDmgFile``)",
+              "- **macOS (App Bundle):** ``Preserve Data Studio $tag - macOS.app.zip`` (``$macAppZipFile`` — unzips to ``Preserve Data Studio.app``)",
               "",
               "### SHA-256 Checksums",
               '```text',
@@ -286,6 +290,38 @@ jobs:
             dist/windows/*
             dist/linux/*
             dist/macos/*
+
+      - name: Set clean display labels on release assets
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ needs.build-and-test.outputs.release_tag }}"
+          $headers = @{
+              Authorization = "Bearer $env:GITHUB_TOKEN"
+              Accept = "application/vnd.github+json"
+              "X-GitHub-Api-Version" = "2022-11-28"
+          }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" -Headers $headers
+          foreach ($asset in $rel.assets) {
+              $label = $null
+              if ($asset.name -like "*-Windows.exe") {
+                  $label = "Preserve Data Studio $tag - Windows.exe"
+              } elseif ($asset.name -like "*-Linux.AppImage") {
+                  $label = "Preserve Data Studio $tag - Linux.AppImage"
+              } elseif ($asset.name -like "*-Linux.tar.gz") {
+                  $label = "Preserve Data Studio $tag - Linux.tar.gz"
+              } elseif ($asset.name -like "*-macOS.dmg") {
+                  $label = "Preserve Data Studio $tag - macOS.dmg"
+              } elseif ($asset.name -like "*-macOS.app.zip") {
+                  $label = "Preserve Data Studio $tag - macOS.app.zip"
+              }
+              if ($label) {
+                  $body = @{ label = $label } | ConvertTo-Json
+                  Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)" -Headers $headers -ContentType "application/json" -Body $body | Out-Null
+                  Write-Host "[OK] Labeled '$($asset.name)' -> '$label'"
+              }
+          }
 
   build-linux:
     name: Build & Test (Linux x64)
@@ -319,7 +355,7 @@ jobs:
           flutter pub get
           flutter build linux --release --no-tree-shake-icons
 
-      - name: Package Linux tar.gz artifact
+      - name: Package Linux tar.gz & AppImage artifacts
         run: |
           if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${{ github.ref_name }}"
@@ -334,9 +370,39 @@ jobs:
             fi
           fi
           mkdir -p dist/linux
-          OUT="PreserveDataStudio-${VER}-linux-x64.tar.gz"
-          tar -czf "dist/linux/${OUT}" -C flutter_ui/build/linux/x64/release/bundle .
-          (cd dist/linux && sha256sum "${OUT}" > LINUX_SHA256.txt)
+          TAR_OUT="PreserveDataStudio-${VER}-Linux.tar.gz"
+          tar -czf "dist/linux/${TAR_OUT}" -C flutter_ui/build/linux/x64/release/bundle .
+
+          # Build AppImage (no FUSE required via --appimage-extract-and-run)
+          APPDIR="$(mktemp -d)/PreserveDataStudio.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp -a flutter_ui/build/linux/x64/release/bundle/. "$APPDIR/usr/bin/"
+          cp resources/Preserve.png "$APPDIR/preservedata-studio.png"
+          cp resources/Preserve.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/preservedata-studio.png"
+          ln -sf preservedata-studio.png "$APPDIR/.DirIcon"
+          cat > "$APPDIR/preservedata-studio.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Preserve Data Studio
+          Comment=Backup, Restore & Disk Imaging Studio
+          Exec=preserve_data_studio %f
+          Icon=preservedata-studio
+          Terminal=false
+          Categories=Utility;System;Archiving;
+          MimeType=application/x-preservedata-backup;
+          EOF
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/preserve_data_studio" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun" "$APPDIR/usr/bin/preserve_data_studio" "$APPDIR/usr/bin/PreserveDataEngine"
+          curl -fsSL -o /tmp/appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool.AppImage
+          APPIMAGE_OUT="PreserveDataStudio-${VER}-Linux.AppImage"
+          ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run "$APPDIR" "dist/linux/${APPIMAGE_OUT}"
+          rm -rf "$(dirname "$APPDIR")" /tmp/appimagetool.AppImage
+          (cd dist/linux && sha256sum "${TAR_OUT}" "${APPIMAGE_OUT}" > LINUX_SHA256.txt)
 
       - name: Upload Linux release artifact
         uses: actions/upload-artifact@v4
@@ -377,7 +443,7 @@ jobs:
           flutter pub get
           flutter build macos --release --no-tree-shake-icons
 
-      - name: Bundle native engine into .app & create DMG
+      - name: Bundle native engine into .app & create DMG + .app.zip
         run: |
           if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${{ github.ref_name }}"
@@ -395,9 +461,16 @@ jobs:
           mkdir -p "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/MacOS" dist/macos
           cp build/macos/libpreserve_engine.dylib "$APP_DIR/Contents/Frameworks/"
           cp build/macos/PreserveDataEngine "$APP_DIR/Contents/MacOS/"
-          OUT="PreserveDataStudio-${VER}-macos.dmg"
-          hdiutil create -volname "Preserve Data Studio" -srcfolder "$APP_DIR" -ov -format UDZO "dist/macos/${OUT}"
-          (cd dist/macos && shasum -a 256 "${OUT}" > MACOS_SHA256.txt)
+          chmod +x "$APP_DIR/Contents/MacOS/PreserveDataEngine"
+          STAGE_DIR="$(mktemp -d)"
+          MAC_APP="$STAGE_DIR/Preserve Data Studio.app"
+          ditto "$APP_DIR" "$MAC_APP"
+          DMG_OUT="PreserveDataStudio-${VER}-macOS.dmg"
+          APP_ZIP_OUT="PreserveDataStudio-${VER}-macOS.app.zip"
+          hdiutil create -volname "Preserve Data Studio" -srcfolder "$MAC_APP" -ov -format UDZO "dist/macos/${DMG_OUT}"
+          ditto -c -k --sequesterRsrc --keepParent "$MAC_APP" "dist/macos/${APP_ZIP_OUT}"
+          rm -rf "$STAGE_DIR"
+          (cd dist/macos && shasum -a 256 "${DMG_OUT}" "${APP_ZIP_OUT}" > MACOS_SHA256.txt)
 
       - name: Upload macOS release artifact
         uses: actions/upload-artifact@v4

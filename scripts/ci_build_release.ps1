@@ -213,7 +213,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 failed" }
     Remove-Item -Recurse -Force $tmpBin -ErrorAction SilentlyContinue
 
-    $setupExeItem = Get-ChildItem -Path $distFull -Filter "*-Setup.exe" | Select-Object -First 1
+    $setupExeItem = Get-ChildItem -Path $distFull -Filter "*-Windows.exe" | Select-Object -First 1
     if (-not $setupExeItem) {
         throw "Installer EXE was not generated in $distFull"
     }
@@ -238,7 +238,7 @@ try {
     if ($env:GITHUB_OUTPUT) {
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$resolvedVersion"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "safe_version=$safeVersion"
-        Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$stageName.zip"
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$stageName"
     }
 
     if ($env:GITHUB_STEP_SUMMARY) {
