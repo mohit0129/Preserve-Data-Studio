@@ -1,16 +1,16 @@
 // POSIX (Linux & macOS) implementation of SystemTools.
 
-#include "SystemTools.hpp"
-#include "ActivityLog.hpp"
-#include "AppSettings.hpp"
-#include "Catalog.hpp"
-#include "Compressor.hpp"
-#include "CryptoHash.hpp"
-#include "ExtData.hpp"
-#include "PlatformCompat.hpp"
-#include "TaskScheduler.hpp"
+#include "../../engine/SystemTools.hpp"
+#include "../../engine/ActivityLog.hpp"
+#include "../../engine/AppSettings.hpp"
+#include "../../engine/Catalog.hpp"
+#include "../../engine/Compressor.hpp"
+#include "../../engine/CryptoHash.hpp"
+#include "../../engine/ExtData.hpp"
+#include "../../engine/PlatformCompat.hpp"
+#include "../../engine/TaskScheduler.hpp"
 
-#include "../../third_party/json/json.hpp"
+#include "../../../third_party/json/json.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>

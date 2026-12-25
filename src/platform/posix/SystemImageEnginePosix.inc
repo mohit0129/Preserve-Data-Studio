@@ -2,15 +2,15 @@
 // Supports PDSYS01 image inspection, verification, creation, and restoration,
 // plus real disk/partition discovery via lsblk (Linux) and diskutil (macOS).
 
-#include "SystemImageEngine.hpp"
-#include "ActivityLog.hpp"
-#include "Catalog.hpp"
-#include "CryptoHash.hpp"
-#include "PlatformCompat.hpp"
-#include "SystemTools.hpp"
+#include "../../engine/SystemImageEngine.hpp"
+#include "../../engine/ActivityLog.hpp"
+#include "../../engine/Catalog.hpp"
+#include "../../engine/CryptoHash.hpp"
+#include "../../engine/PlatformCompat.hpp"
+#include "../../engine/SystemTools.hpp"
 
-#include "../../third_party/json/json.hpp"
-#include "../../third_party/miniz/miniz.h"
+#include "../../../third_party/json/json.hpp"
+#include "../../../third_party/miniz/miniz.h"
 
 #include <algorithm>
 #include <chrono>

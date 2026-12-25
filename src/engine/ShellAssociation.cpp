@@ -913,8 +913,8 @@ bool ShellAssociation::RegisterFileType() {
                 << "MimeType=application/x-preservedata-backup;\n";
     }
 
-    (void)std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str());
-    (void)std::system("xdg-mime default preservedata-studio.desktop application/x-preservedata-backup >/dev/null 2>&1");
+    if (std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str()) != 0) {}
+    if (std::system("xdg-mime default preservedata-studio.desktop application/x-preservedata-backup >/dev/null 2>&1") != 0) {}
     return true;
 #endif
 }
@@ -930,7 +930,7 @@ bool ShellAssociation::UnregisterFileType() {
     std::error_code ec;
     std::filesystem::remove(shareDir / "mime" / "packages" / "preservedata-pdi.xml", ec);
     std::filesystem::remove(shareDir / "applications" / "preservedata-studio.desktop", ec);
-    (void)std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str());
+    if (std::system(("update-mime-database " + Platform::ShellEscapeSingleQuoted((shareDir / "mime").string()) + " >/dev/null 2>&1").c_str()) != 0) {}
     return true;
 #endif
 }
@@ -991,7 +991,7 @@ void ShellAssociation::ShowAppNotFoundDialog(const std::wstring& targetFilePath)
         Platform::ShellEscapeSingleQuoted(heading + "\n\n" + body) + " >/dev/null 2>&1";
     int rc = std::system(cmd.c_str());
     if (rc == 0 && !url.empty()) {
-        (void)std::system(("xdg-open " + Platform::ShellEscapeSingleQuoted(url) + " >/dev/null 2>&1 &").c_str());
+        if (std::system(("xdg-open " + Platform::ShellEscapeSingleQuoted(url) + " >/dev/null 2>&1 &").c_str()) != 0) {}
     }
 #endif
 }

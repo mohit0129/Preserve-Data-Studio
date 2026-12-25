@@ -18,16 +18,16 @@
 #include <thread>
 #include <unistd.h>
 
-#include "../../third_party/json/json.hpp"
-#include "../engine/ActivityLog.hpp"
-#include "../engine/AppSettings.hpp"
-#include "../engine/BackupEngine.hpp"
-#include "../engine/ExtData.hpp"
-#include "../engine/PlatformCompat.hpp"
-#include "../engine/ShellAssociation.hpp"
-#include "../engine/SystemTools.hpp"
-#include "../engine/TaskScheduler.hpp"
-#include "../ui/StorageManager.hpp"
+#include "../../../third_party/json/json.hpp"
+#include "../../engine/ActivityLog.hpp"
+#include "../../engine/AppSettings.hpp"
+#include "../../engine/BackupEngine.hpp"
+#include "../../engine/ExtData.hpp"
+#include "../../engine/PlatformCompat.hpp"
+#include "../../engine/ShellAssociation.hpp"
+#include "../../engine/SystemTools.hpp"
+#include "../../engine/TaskScheduler.hpp"
+#include "../../ui/StorageManager.hpp"
 
 using json = nlohmann::json;
 using namespace PreserveData;

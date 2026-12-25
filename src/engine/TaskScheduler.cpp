@@ -116,7 +116,7 @@ std::string LoadOrCreateLocalKeyHex() {
     Platform::SecureZero(raw, sizeof(raw));
     int fd = ::open(keyPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
-        (void)::write(fd, hex.data(), hex.size());
+        if (::write(fd, hex.data(), hex.size()) < 0) {}
         ::fsync(fd);
         ::close(fd);
     }
