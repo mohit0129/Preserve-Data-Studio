@@ -15,6 +15,7 @@
 #else
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/params.h>
 #include <openssl/rand.h>
 #endif
 
@@ -94,6 +95,29 @@ bool ComputeHmacSha256Raw(const uint8_t key[32], uint64_t chunkIdx, const uint8_
     BCryptDestroyHash(hHash);
     return NT_SUCCESS(status);
 #else
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_MAC* mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+    if (!mac) return false;
+    EVP_MAC_CTX* ctx = EVP_MAC_CTX_new(mac);
+    EVP_MAC_free(mac);
+    if (!ctx) return false;
+    char digestName[] = "SHA256";
+    OSSL_PARAM params[2] = {
+        OSSL_PARAM_construct_utf8_string("digest", digestName, 0),
+        OSSL_PARAM_construct_end()
+    };
+    bool ok = EVP_MAC_init(ctx, key, 32, params) == 1 &&
+              EVP_MAC_update(ctx, reinterpret_cast<const unsigned char*>(&chunkIdx), sizeof(chunkIdx)) == 1;
+    if (ok && data && len > 0) {
+        ok = EVP_MAC_update(ctx, data, len) == 1;
+    }
+    size_t outLen = 0;
+    if (ok) {
+        ok = EVP_MAC_final(ctx, outTag, &outLen, 32) == 1 && outLen == 32;
+    }
+    EVP_MAC_CTX_free(ctx);
+    return ok;
+#else
     HMAC_CTX* ctx = HMAC_CTX_new();
     if (!ctx) return false;
     bool ok = HMAC_Init_ex(ctx, key, 32, EVP_sha256(), nullptr) == 1 &&
@@ -107,6 +131,7 @@ bool ComputeHmacSha256Raw(const uint8_t key[32], uint64_t chunkIdx, const uint8_
     }
     HMAC_CTX_free(ctx);
     return ok;
+#endif
 #endif
 }
 

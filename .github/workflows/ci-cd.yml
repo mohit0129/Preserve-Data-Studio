@@ -126,18 +126,18 @@ jobs:
               $newVer = Parse-SemVer $newVerRaw
               $oldVer = Parse-SemVer $oldVerRaw
 
-              # Only build & publish release when version increases by >= 0.1.0 (major or minor bump).
-              # Patch bumps (e.g., 1.0.0 -> 1.0.1 or 1.0.58) only run tests.
+              # Build & publish release on ANY version increase (major, minor, or patch — e.g., 1.2.0 -> 1.2.1).
               if ($null -ne $newVer -and $null -ne $oldVer) {
-                  $isMinorOrMajorBump = ($newVer.Major -gt $oldVer.Major) -or `
-                                        (($newVer.Major -eq $oldVer.Major) -and ($newVer.Minor -gt $oldVer.Minor))
-                  if ($isMinorOrMajorBump) {
+                  $isVersionBump = ($newVer.Major -gt $oldVer.Major) -or `
+                                   (($newVer.Major -eq $oldVer.Major) -and ($newVer.Minor -gt $oldVer.Minor)) -or `
+                                   (($newVer.Major -eq $oldVer.Major) -and ($newVer.Minor -eq $oldVer.Minor) -and ($newVer.Patch -gt $oldVer.Patch))
+                  if ($isVersionBump) {
                       $shouldRelease = "true"
                       $releaseTag = "v$($newVer.Major).$($newVer.Minor).$($newVer.Patch)"
                       $buildVersion = $releaseTag
-                      Write-Host "[INFO] Minor/major version bump detected! Will build and publish $releaseTag."
+                      Write-Host "[INFO] Version bump detected ($oldVerRaw -> $newVerRaw)! Will build and publish $releaseTag."
                   } else {
-                      Write-Host "[INFO] Version change is less than 0.1.0 (patch or unchanged). Running tests only."
+                      Write-Host "[INFO] Version unchanged or not newer. Running tests only."
                   }
               } else {
                   Write-Host "[INFO] No valid baseline/new semver bump detected. Running tests only."
@@ -341,7 +341,7 @@ jobs:
     name: Build & Test (macOS)
     needs: build-and-test
     if: always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped')
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository

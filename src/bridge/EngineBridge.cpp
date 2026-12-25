@@ -145,10 +145,14 @@ PDS_API void pds_free_string(const char* str) {
 
 PDS_API void pds_initialize(const char* workingDirUtf8) {
     if (workingDirUtf8 && workingDirUtf8[0] != '\0') {
+#ifdef _WIN32
         std::wstring wd = Utf8ToWide(workingDirUtf8);
         if (!wd.empty()) {
             SetCurrentDirectoryW(wd.c_str());
         }
+#else
+        if (::chdir(workingDirUtf8) != 0) {}
+#endif
     }
     EnsureInitialized();
 
@@ -1064,9 +1068,7 @@ PDS_API const char* pds_tool_exec_action_json(const char* actionJsonUtf8) {
         std::string op = req.value("op", "");
 
         if (op == "emergency_media") {
-            wchar_t exeBuf[MAX_PATH] = {0};
-            GetModuleFileNameW(NULL, exeBuf, MAX_PATH);
-            std::filesystem::path appDir = std::filesystem::path(exeBuf).parent_path();
+            std::filesystem::path appDir = Platform::GetCurrentExecutablePath().parent_path();
             std::filesystem::path target = Utf8ToPath(req.value("targetPath", ""));
             bool asIso = req.value("asIsoImage", true);
             bool includeWinRe = req.value("includeWinRE", true);

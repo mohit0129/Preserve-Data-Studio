@@ -2026,7 +2026,7 @@ static bool ExtractArchiveExImpl(
                         {
                             int fd = ::open(rf.targetPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
                             if (fd >= 0) {
-                                (void)::ftruncate(fd, static_cast<off_t>(rf.fileSize));
+                                if (::ftruncate(fd, static_cast<off_t>(rf.fileSize)) != 0) {}
                                 ::close(fd);
                             }
                         }
@@ -2173,7 +2173,7 @@ static bool ExtractArchiveExImpl(
                                         {
                                             int fd = ::open(rf.targetPath.c_str(), O_WRONLY);
                                             if (fd >= 0) {
-                                                (void)::pwrite(fd, blockRaw.data() + mj.offsetInBlock, mj.length, static_cast<off_t>(mj.fileOffset));
+                                                if (::pwrite(fd, blockRaw.data() + mj.offsetInBlock, mj.length, static_cast<off_t>(mj.fileOffset)) < 0) {}
                                                 ::close(fd);
                                             }
                                         }
