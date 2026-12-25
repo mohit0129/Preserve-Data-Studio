@@ -15,14 +15,18 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
+#include <functional>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <openssl/rand.h>
+#include <set>
 #include <sstream>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -129,7 +133,27 @@ bool SystemTools::ClearToolLogs() {
 bool SystemTools::ExportCombinedLogs(const std::filesystem::path& destPath) {
     std::ofstream out(destPath, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return false;
-    out << ReadToolLogText(2000);
+    out << "=== PRESERVE DATA STUDIO - COMBINED LOG EXPORT (" << Catalog::GetCurrentTimestampIso() << ") ===\n\n";
+
+    out << "--- SYSTEM TOOLS CONSOLE LOG ---\n";
+    std::string tLog = ReadToolLogText(2000);
+    out << (tLog.empty() ? "(No entries)\n" : tLog) << "\n";
+
+    out << "--- DIAGNOSTICS & FEEDBACK LOG ---\n";
+    std::string dLog = ReadDiagnosticsLogText(2000);
+    out << (dLog.empty() ? "(No entries)\n" : dLog) << "\n";
+
+    out << "--- OPERATIONS AUDIT LOG ---\n";
+    auto events = ActivityLog::GetEvents();
+    if (events.empty()) {
+        out << "(No events)\n";
+    } else {
+        for (const auto& ev : events) {
+            out << "[" << ev.timestampIso << "] " << ev.operationType << " | " << ev.profileName
+                << " | " << (ev.isSuccess ? "SUCCESS" : "FAILED") << " | Files: " << ev.totalFiles
+                << " | Size: " << ev.originalBytes << " -> " << ev.compressedBytes << "\n";
+        }
+    }
     return out.good();
 }
 
@@ -147,26 +171,542 @@ BootMenuStatus SystemTools::QueryWinREAndBootStatus(bool) {
     return st;
 }
 
+namespace {
+
+std::string IsoSafeUpper(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::u16string Utf8ToUtf16(const std::string& s) {
+    std::u16string out;
+    size_t i = 0;
+    while (i < s.size()) {
+        uint8_t b0 = static_cast<uint8_t>(s[i]);
+        uint32_t cp = 0;
+        if (b0 < 0x80) {
+            cp = b0;
+            i += 1;
+        } else if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cp = ((b0 & 0x1Fu) << 6) | (static_cast<uint8_t>(s[i + 1]) & 0x3Fu);
+            i += 2;
+        } else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cp = ((b0 & 0x0Fu) << 12) |
+                 ((static_cast<uint8_t>(s[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<uint8_t>(s[i + 2]) & 0x3Fu);
+            i += 3;
+        } else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cp = ((b0 & 0x07u) << 18) |
+                 ((static_cast<uint8_t>(s[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<uint8_t>(s[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<uint8_t>(s[i + 3]) & 0x3Fu);
+            i += 4;
+        } else {
+            cp = '_';
+            i += 1;
+        }
+        if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char16_t>(cp));
+        } else if (cp <= 0x10FFFFu) {
+            cp -= 0x10000u;
+            out.push_back(static_cast<char16_t>(0xD800u + (cp >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00u + (cp & 0x3FFu)));
+        }
+    }
+    return out;
+}
+
+void IsoWriteU16LE(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFF);
+    p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+}
+
+void IsoWriteU16BE(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    p[1] = static_cast<uint8_t>(v & 0xFF);
+}
+
+void IsoWriteU16Both(uint8_t* p, uint16_t v) {
+    IsoWriteU16LE(p, v);
+    IsoWriteU16BE(p + 2, v);
+}
+
+void IsoWriteU32LE(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFF);
+    p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    p[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    p[3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+void IsoWriteU32BE(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    p[1] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    p[2] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    p[3] = static_cast<uint8_t>(v & 0xFF);
+}
+
+void IsoWriteU32Both(uint8_t* p, uint32_t v) {
+    IsoWriteU32LE(p, v);
+    IsoWriteU32BE(p + 4, v);
+}
+
+void IsoFillDate7(uint8_t* p) {
+    std::time_t now = std::time(nullptr);
+    std::tm tmVal{};
+    localtime_r(&now, &tmVal);
+    p[0] = static_cast<uint8_t>(tmVal.tm_year);
+    p[1] = static_cast<uint8_t>(tmVal.tm_mon + 1);
+    p[2] = static_cast<uint8_t>(tmVal.tm_mday);
+    p[3] = static_cast<uint8_t>(tmVal.tm_hour);
+    p[4] = static_cast<uint8_t>(tmVal.tm_min);
+    p[5] = static_cast<uint8_t>(tmVal.tm_sec);
+    p[6] = 0;
+}
+
+std::string IsoMakeIdent(const std::string& raw, bool isDir, std::set<std::string>& used) {
+    std::string cleaned;
+    cleaned.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (std::isalnum(c)) cleaned.push_back(static_cast<char>(std::toupper(c)));
+        else if (c == '_' || c == '.' || c == '-') cleaned.push_back(c == '-' ? '_' : static_cast<char>(c));
+        else cleaned.push_back('_');
+    }
+    if (cleaned.empty()) cleaned = isDir ? "DIR" : "FILE";
+    if (isDir) {
+        if (cleaned.size() > 24) cleaned.resize(24);
+        std::string cand = cleaned;
+        int n = 1;
+        while (used.count(cand)) {
+            cand = cleaned.substr(0, 18) + "_" + std::to_string(n++);
+        }
+        used.insert(cand);
+        return cand;
+    }
+
+    size_t dot = cleaned.rfind('.');
+    std::string stem = (dot == std::string::npos) ? cleaned : cleaned.substr(0, dot);
+    std::string ext = (dot == std::string::npos) ? "" : cleaned.substr(dot);
+    if (ext.size() > 8) ext.resize(8);
+    if (stem.empty()) stem = "FILE";
+    if (stem.size() + ext.size() > 28) stem.resize(28 - ext.size());
+    std::string cand = stem + ext;
+    int n = 1;
+    while (used.count(cand)) {
+        std::string sfx = "_" + std::to_string(n++);
+        size_t maxStem = (28 > ext.size() + sfx.size()) ? (28 - ext.size() - sfx.size()) : 1;
+        cand = stem.substr(0, maxStem) + sfx + ext;
+    }
+    used.insert(cand);
+    return cand + ";1";
+}
+
+std::string IsoMakeJolietIdentBytes(const std::string& rawUtf8, bool isDir, std::set<std::u16string>& used) {
+    std::u16string w = Utf8ToUtf16(rawUtf8);
+    if (w.empty()) w = isDir ? u"Dir" : u"File";
+    for (char16_t& wc : w) {
+        if (wc < 32 || wc == u'\\' || wc == u'/' || wc == u':' || wc == u'*' ||
+            wc == u'?' || wc == u'"' || wc == u'<' || wc == u'>' || wc == u'|') {
+            wc = u'_';
+        }
+    }
+    std::u16string cand;
+    if (isDir) {
+        if (w.size() > 62) w.resize(62);
+        cand = w;
+        int n = 1;
+        while (used.count(cand)) {
+            std::u16string sfx = Utf8ToUtf16("_" + std::to_string(n++));
+            size_t maxLen = (62 > sfx.size()) ? (62 - sfx.size()) : 1;
+            cand = w.substr(0, maxLen) + sfx;
+        }
+        used.insert(cand);
+    } else {
+        size_t dot = w.rfind(u'.');
+        std::u16string stem = (dot == std::u16string::npos) ? w : w.substr(0, dot);
+        std::u16string ext = (dot == std::u16string::npos) ? u"" : w.substr(dot);
+        if (ext.size() > 16) ext.resize(16);
+        if (stem.empty()) stem = u"File";
+        if (stem.size() + ext.size() > 62) stem.resize(62 - ext.size());
+        cand = stem + ext;
+        int n = 1;
+        while (used.count(cand)) {
+            std::u16string sfx = Utf8ToUtf16("_" + std::to_string(n++));
+            size_t maxStem = (62 > ext.size() + sfx.size()) ? (62 - ext.size() - sfx.size()) : 1;
+            cand = stem.substr(0, maxStem) + sfx + ext;
+        }
+        used.insert(cand);
+        cand += u";1";
+    }
+    std::string be;
+    be.reserve(cand.size() * 2);
+    for (char16_t wc : cand) {
+        be.push_back(static_cast<char>((wc >> 8) & 0xFF));
+        be.push_back(static_cast<char>(wc & 0xFF));
+    }
+    return be;
+}
+
+void IsoFillJolietPaddedField(uint8_t* dst, size_t byteLen, const std::string& utf8) {
+    std::u16string w = Utf8ToUtf16(utf8);
+    size_t maxChars = byteLen / 2;
+    for (size_t i = 0; i < maxChars; ++i) {
+        char16_t wc = (i < w.size()) ? w[i] : u' ';
+        dst[i * 2] = static_cast<uint8_t>((wc >> 8) & 0xFF);
+        dst[i * 2 + 1] = static_cast<uint8_t>(wc & 0xFF);
+    }
+}
+
+void IsoAppendRecord(
+    std::vector<uint8_t>& dirBytes,
+    const std::string& ident,
+    uint32_t extentLba,
+    uint32_t dataLen,
+    bool isDir
+) {
+    uint8_t idLen = static_cast<uint8_t>(ident.size());
+    uint8_t recLen = static_cast<uint8_t>(33 + idLen + ((idLen % 2 == 0) ? 1 : 0));
+    size_t curInSector = dirBytes.size() % 2048;
+    if (curInSector + recLen > 2048) {
+        dirBytes.resize(dirBytes.size() + (2048 - curInSector), 0);
+    }
+    size_t off = dirBytes.size();
+    dirBytes.resize(off + recLen, 0);
+    uint8_t* r = dirBytes.data() + off;
+    r[0] = recLen;
+    r[1] = 0;
+    IsoWriteU32Both(r + 2, extentLba);
+    IsoWriteU32Both(r + 10, dataLen);
+    IsoFillDate7(r + 18);
+    r[25] = isDir ? 0x02 : 0x00;
+    r[26] = 0;
+    r[27] = 0;
+    IsoWriteU16Both(r + 28, 1);
+    r[32] = idLen;
+    std::memcpy(r + 33, ident.data(), idLen);
+}
+
+} // namespace
+
 bool SystemTools::BuildIso9660Image(const std::filesystem::path& sourceDir, const std::filesystem::path& outIsoPath, const std::string& volumeLabel, std::string& outError) {
-    int rc = 0;
-#ifdef __APPLE__
-    std::string cmd = "hdiutil makehybrid -o " + Platform::ShellEscapeSingleQuoted(outIsoPath.string()) +
-        " -iso -joliet -default-volume-name " + Platform::ShellEscapeSingleQuoted(volumeLabel.empty() ? "PRESERVE_RESCUE" : volumeLabel) +
-        " " + Platform::ShellEscapeSingleQuoted(sourceDir.string()) + " 2>&1";
-#else
-    std::string cmd = "(command -v xorriso >/dev/null && xorriso -as mkisofs -o " + Platform::ShellEscapeSingleQuoted(outIsoPath.string()) +
-        " -V " + Platform::ShellEscapeSingleQuoted(volumeLabel.empty() ? "PRESERVE_RESCUE" : volumeLabel) +
-        " -r -J " + Platform::ShellEscapeSingleQuoted(sourceDir.string()) +
-        ") || (command -v genisoimage >/dev/null && genisoimage -o " + Platform::ShellEscapeSingleQuoted(outIsoPath.string()) +
-        " -V " + Platform::ShellEscapeSingleQuoted(volumeLabel.empty() ? "PRESERVE_RESCUE" : volumeLabel) +
-        " -r -J " + Platform::ShellEscapeSingleQuoted(sourceDir.string()) + ") 2>&1";
-#endif
-    std::string out = RunPosixCmd(cmd, rc);
-    if (rc != 0) {
-        outError = out.empty() ? "Failed to create ISO image (install xorriso/genisoimage on Linux)." : out;
+    std::error_code ec;
+    if (!std::filesystem::exists(sourceDir, ec) || !std::filesystem::is_directory(sourceDir, ec)) {
+        outError = "Source directory does not exist.";
         return false;
     }
-    return true;
+
+    struct IsoFile {
+        std::filesystem::path diskPath;
+        std::string isoIdent;
+        std::string jolietIdentBytes;
+        uint32_t size = 0;
+        uint32_t startLba = 0;
+    };
+    struct IsoDir {
+        std::string nameIdent;
+        std::string jolietNameBytes;
+        uint16_t selfIndex = 1;
+        uint16_t parentIndex = 1;
+        uint32_t startLba = 0;
+        uint32_t jolietStartLba = 0;
+        std::vector<uint16_t> childDirs;
+        std::vector<IsoFile> files;
+        std::vector<uint8_t> rawRecords;
+        std::vector<uint8_t> jolietRawRecords;
+    };
+
+    std::vector<IsoDir> dirs(1);
+    dirs[0].selfIndex = 1;
+    dirs[0].parentIndex = 1;
+    dirs[0].nameIdent = std::string(1, '\x00');
+    dirs[0].jolietNameBytes = std::string(1, '\x00');
+
+    std::function<bool(uint16_t, const std::filesystem::path&)> collectDir =
+        [&](uint16_t dirIdx, const std::filesystem::path& diskDir) -> bool {
+            std::set<std::string> usedNames;
+            std::set<std::u16string> usedJoliet;
+            std::vector<std::filesystem::path> subDirs;
+            std::vector<std::filesystem::path> subFiles;
+            for (const auto& entry : std::filesystem::directory_iterator(diskDir, ec)) {
+                if (ec) {
+                    outError = "Failed reading directory entries.";
+                    return false;
+                }
+                if (entry.is_directory(ec)) subDirs.push_back(entry.path());
+                else if (entry.is_regular_file(ec)) subFiles.push_back(entry.path());
+            }
+            std::sort(subDirs.begin(), subDirs.end());
+            std::sort(subFiles.begin(), subFiles.end());
+
+            for (const auto& fp : subFiles) {
+                uint64_t fz = std::filesystem::file_size(fp, ec);
+                if (fz > 0xFFFFFFFFULL) {
+                    outError = "File exceeds 4GB ISO-9660 extent limit.";
+                    return false;
+                }
+                std::string u8 = fp.filename().string();
+                IsoFile f;
+                f.diskPath = fp;
+                f.isoIdent = IsoMakeIdent(u8, false, usedNames);
+                f.jolietIdentBytes = IsoMakeJolietIdentBytes(u8, false, usedJoliet);
+                f.size = static_cast<uint32_t>(fz);
+                dirs[dirIdx].files.push_back(std::move(f));
+            }
+            for (const auto& dp : subDirs) {
+                if (dirs.size() >= 65530) {
+                    outError = "Too many directories for ISO-9660 path table.";
+                    return false;
+                }
+                std::string u8 = dp.filename().string();
+                IsoDir sub;
+                sub.selfIndex = static_cast<uint16_t>(dirs.size() + 1);
+                sub.parentIndex = dirs[dirIdx].selfIndex;
+                sub.nameIdent = IsoMakeIdent(u8, true, usedNames);
+                sub.jolietNameBytes = IsoMakeJolietIdentBytes(u8, true, usedJoliet);
+                uint16_t childVecIdx = static_cast<uint16_t>(dirs.size());
+                dirs.push_back(std::move(sub));
+                dirs[dirIdx].childDirs.push_back(childVecIdx);
+            }
+            for (size_t i = 0; i < subDirs.size(); ++i) {
+                if (!collectDir(dirs[dirIdx].childDirs[i], subDirs[i])) return false;
+            }
+            return true;
+        };
+
+    if (!collectDir(0, sourceDir)) return false;
+
+    std::vector<uint32_t> dirSizes(dirs.size(), 2048);
+    std::vector<uint32_t> jolietDirSizes(dirs.size(), 2048);
+    for (size_t di = 0; di < dirs.size(); ++di) {
+        auto& d = dirs[di];
+        d.rawRecords.clear();
+        IsoAppendRecord(d.rawRecords, std::string(1, '\x00'), 0, 2048, true);
+        IsoAppendRecord(d.rawRecords, std::string(1, '\x01'), 0, 2048, true);
+        for (uint16_t cIdx : d.childDirs) IsoAppendRecord(d.rawRecords, dirs[cIdx].nameIdent, 0, 2048, true);
+        for (const auto& f : d.files) IsoAppendRecord(d.rawRecords, f.isoIdent, 0, f.size, false);
+        size_t padded = ((d.rawRecords.size() + 2047) / 2048) * 2048;
+        if (padded == 0) padded = 2048;
+        dirSizes[di] = static_cast<uint32_t>(padded);
+        d.rawRecords.resize(padded, 0);
+
+        d.jolietRawRecords.clear();
+        IsoAppendRecord(d.jolietRawRecords, std::string(1, '\x00'), 0, 2048, true);
+        IsoAppendRecord(d.jolietRawRecords, std::string(1, '\x01'), 0, 2048, true);
+        for (uint16_t cIdx : d.childDirs) IsoAppendRecord(d.jolietRawRecords, dirs[cIdx].jolietNameBytes, 0, 2048, true);
+        for (const auto& f : d.files) IsoAppendRecord(d.jolietRawRecords, f.jolietIdentBytes, 0, f.size, false);
+        size_t jPadded = ((d.jolietRawRecords.size() + 2047) / 2048) * 2048;
+        if (jPadded == 0) jPadded = 2048;
+        jolietDirSizes[di] = static_cast<uint32_t>(jPadded);
+        d.jolietRawRecords.resize(jPadded, 0);
+    }
+
+    std::vector<uint8_t> pathTableL, pathTableM, jPathTableL, jPathTableM;
+    auto buildPathTables = [&]() {
+        pathTableL.clear();
+        pathTableM.clear();
+        jPathTableL.clear();
+        jPathTableM.clear();
+        for (const auto& d : dirs) {
+            uint8_t nameLen = static_cast<uint8_t>(d.nameIdent.size());
+            size_t recLen = 8 + nameLen + (nameLen % 2);
+            size_t off = pathTableL.size();
+            pathTableL.resize(off + recLen, 0);
+            pathTableM.resize(off + recLen, 0);
+            pathTableL[off] = nameLen;
+            IsoWriteU32LE(pathTableL.data() + off + 2, d.startLba);
+            IsoWriteU16LE(pathTableL.data() + off + 6, d.parentIndex);
+            std::memcpy(pathTableL.data() + off + 8, d.nameIdent.data(), nameLen);
+            pathTableM[off] = nameLen;
+            IsoWriteU32BE(pathTableM.data() + off + 2, d.startLba);
+            IsoWriteU16BE(pathTableM.data() + off + 6, d.parentIndex);
+            std::memcpy(pathTableM.data() + off + 8, d.nameIdent.data(), nameLen);
+
+            uint8_t jNameLen = static_cast<uint8_t>(d.jolietNameBytes.size());
+            size_t jRecLen = 8 + jNameLen + (jNameLen % 2);
+            size_t jOff = jPathTableL.size();
+            jPathTableL.resize(jOff + jRecLen, 0);
+            jPathTableM.resize(jOff + jRecLen, 0);
+            jPathTableL[jOff] = jNameLen;
+            IsoWriteU32LE(jPathTableL.data() + jOff + 2, d.jolietStartLba);
+            IsoWriteU16LE(jPathTableL.data() + jOff + 6, d.parentIndex);
+            std::memcpy(jPathTableL.data() + jOff + 8, d.jolietNameBytes.data(), jNameLen);
+            jPathTableM[jOff] = jNameLen;
+            IsoWriteU32BE(jPathTableM.data() + jOff + 2, d.jolietStartLba);
+            IsoWriteU16BE(jPathTableM.data() + jOff + 6, d.parentIndex);
+            std::memcpy(jPathTableM.data() + jOff + 8, d.jolietNameBytes.data(), jNameLen);
+        }
+    };
+    buildPathTables();
+
+    uint32_t ptSectors = std::max<uint32_t>(1, static_cast<uint32_t>((pathTableL.size() + 2047) / 2048));
+    uint32_t jPtSectors = std::max<uint32_t>(1, static_cast<uint32_t>((jPathTableL.size() + 2047) / 2048));
+    uint32_t ptLLba = 19;
+    uint32_t ptMLba = ptLLba + ptSectors;
+    uint32_t jPtLLba = ptMLba + ptSectors;
+    uint32_t jPtMLba = jPtLLba + jPtSectors;
+    uint32_t curLba = jPtMLba + jPtSectors;
+
+    for (auto& d : dirs) {
+        d.startLba = curLba;
+        curLba += static_cast<uint32_t>(d.rawRecords.size() / 2048);
+    }
+    for (auto& d : dirs) {
+        d.jolietStartLba = curLba;
+        curLba += static_cast<uint32_t>(d.jolietRawRecords.size() / 2048);
+    }
+    for (auto& d : dirs) {
+        for (auto& f : d.files) {
+            f.startLba = curLba;
+            curLba += (f.size == 0) ? 0 : ((f.size + 2047) / 2048);
+        }
+    }
+    uint32_t totalVolumeSectors = curLba;
+
+    buildPathTables();
+    for (size_t di = 0; di < dirs.size(); ++di) {
+        auto& d = dirs[di];
+        d.rawRecords.clear();
+        IsoAppendRecord(d.rawRecords, std::string(1, '\x00'), d.startLba, dirSizes[di], true);
+        IsoAppendRecord(d.rawRecords, std::string(1, '\x01'), dirs[d.parentIndex - 1].startLba, dirSizes[d.parentIndex - 1], true);
+        for (uint16_t cIdx : d.childDirs) IsoAppendRecord(d.rawRecords, dirs[cIdx].nameIdent, dirs[cIdx].startLba, dirSizes[cIdx], true);
+        for (const auto& f : d.files) IsoAppendRecord(d.rawRecords, f.isoIdent, f.startLba, f.size, false);
+        d.rawRecords.resize(dirSizes[di], 0);
+
+        d.jolietRawRecords.clear();
+        IsoAppendRecord(d.jolietRawRecords, std::string(1, '\x00'), d.jolietStartLba, jolietDirSizes[di], true);
+        IsoAppendRecord(d.jolietRawRecords, std::string(1, '\x01'), dirs[d.parentIndex - 1].jolietStartLba, jolietDirSizes[d.parentIndex - 1], true);
+        for (uint16_t cIdx : d.childDirs) IsoAppendRecord(d.jolietRawRecords, dirs[cIdx].jolietNameBytes, dirs[cIdx].jolietStartLba, jolietDirSizes[cIdx], true);
+        for (const auto& f : d.files) IsoAppendRecord(d.jolietRawRecords, f.jolietIdentBytes, f.startLba, f.size, false);
+        d.jolietRawRecords.resize(jolietDirSizes[di], 0);
+    }
+
+    if (outIsoPath.has_parent_path()) {
+        std::filesystem::create_directories(outIsoPath.parent_path(), ec);
+    }
+    std::ofstream iso(outIsoPath, std::ios::binary | std::ios::trunc);
+    if (!iso.is_open()) {
+        outError = "Unable to open output ISO file for writing.";
+        return false;
+    }
+
+    std::vector<uint8_t> zeros(32768, 0);
+    iso.write(reinterpret_cast<const char*>(zeros.data()), 32768);
+
+    std::vector<uint8_t> pvd(2048, 0);
+    pvd[0] = 1;
+    std::memcpy(pvd.data() + 1, "CD001", 5);
+    pvd[6] = 1;
+    std::memset(pvd.data() + 8, ' ', 32);
+#ifdef __APPLE__
+    std::memcpy(pvd.data() + 8, "MACOS", 5);
+#else
+    std::memcpy(pvd.data() + 8, "LINUX", 5);
+#endif
+    std::memset(pvd.data() + 40, ' ', 32);
+    std::string cleanLabel = IsoSafeUpper(volumeLabel.empty() ? "PRESERVE_RESCUE" : volumeLabel);
+    if (cleanLabel.size() > 32) cleanLabel.resize(32);
+    std::memcpy(pvd.data() + 40, cleanLabel.data(), cleanLabel.size());
+    IsoWriteU32Both(pvd.data() + 80, totalVolumeSectors);
+    IsoWriteU16Both(pvd.data() + 120, 1);
+    IsoWriteU16Both(pvd.data() + 124, 1);
+    IsoWriteU16Both(pvd.data() + 128, 2048);
+    IsoWriteU32Both(pvd.data() + 132, static_cast<uint32_t>(pathTableL.size()));
+    IsoWriteU32LE(pvd.data() + 140, ptLLba);
+    IsoWriteU32BE(pvd.data() + 148, ptMLba);
+    pvd[156] = 34;
+    IsoWriteU32Both(pvd.data() + 156 + 2, dirs[0].startLba);
+    IsoWriteU32Both(pvd.data() + 156 + 10, static_cast<uint32_t>(dirs[0].rawRecords.size()));
+    IsoFillDate7(pvd.data() + 156 + 18);
+    pvd[156 + 25] = 0x02;
+    IsoWriteU16Both(pvd.data() + 156 + 28, 1);
+    pvd[156 + 32] = 1;
+    pvd[881] = 1;
+    iso.write(reinterpret_cast<const char*>(pvd.data()), 2048);
+
+    std::vector<uint8_t> svd(2048, 0);
+    svd[0] = 2;
+    std::memcpy(svd.data() + 1, "CD001", 5);
+    svd[6] = 1;
+#ifdef __APPLE__
+    IsoFillJolietPaddedField(svd.data() + 8, 32, "MACOS");
+#else
+    IsoFillJolietPaddedField(svd.data() + 8, 32, "LINUX");
+#endif
+    IsoFillJolietPaddedField(svd.data() + 40, 32, volumeLabel.empty() ? "Preserve Rescue" : volumeLabel);
+    IsoWriteU32Both(svd.data() + 80, totalVolumeSectors);
+    svd[88] = 0x25;
+    svd[89] = 0x2F;
+    svd[90] = 0x45;
+    IsoWriteU16Both(svd.data() + 120, 1);
+    IsoWriteU16Both(svd.data() + 124, 1);
+    IsoWriteU16Both(svd.data() + 128, 2048);
+    IsoWriteU32Both(svd.data() + 132, static_cast<uint32_t>(jPathTableL.size()));
+    IsoWriteU32LE(svd.data() + 140, jPtLLba);
+    IsoWriteU32BE(svd.data() + 148, jPtMLba);
+    svd[156] = 34;
+    IsoWriteU32Both(svd.data() + 156 + 2, dirs[0].jolietStartLba);
+    IsoWriteU32Both(svd.data() + 156 + 10, static_cast<uint32_t>(dirs[0].jolietRawRecords.size()));
+    IsoFillDate7(svd.data() + 156 + 18);
+    svd[156 + 25] = 0x02;
+    IsoWriteU16Both(svd.data() + 156 + 28, 1);
+    svd[156 + 32] = 1;
+    svd[881] = 1;
+    iso.write(reinterpret_cast<const char*>(svd.data()), 2048);
+
+    std::vector<uint8_t> term(2048, 0);
+    term[0] = 255;
+    std::memcpy(term.data() + 1, "CD001", 5);
+    term[6] = 1;
+    iso.write(reinterpret_cast<const char*>(term.data()), 2048);
+
+    auto writePaddedBuf = [&](const std::vector<uint8_t>& buf) {
+        iso.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        size_t rem = buf.size() % 2048;
+        if (rem != 0) {
+            std::vector<uint8_t> pad(2048 - rem, 0);
+            iso.write(reinterpret_cast<const char*>(pad.data()), static_cast<std::streamsize>(pad.size()));
+        }
+    };
+    writePaddedBuf(pathTableL);
+    writePaddedBuf(pathTableM);
+    writePaddedBuf(jPathTableL);
+    writePaddedBuf(jPathTableM);
+
+    for (const auto& d : dirs) {
+        iso.write(reinterpret_cast<const char*>(d.rawRecords.data()), static_cast<std::streamsize>(d.rawRecords.size()));
+    }
+    for (const auto& d : dirs) {
+        iso.write(reinterpret_cast<const char*>(d.jolietRawRecords.data()), static_cast<std::streamsize>(d.jolietRawRecords.size()));
+    }
+
+    std::vector<uint8_t> ioBuf(1024 * 1024);
+    for (const auto& d : dirs) {
+        for (const auto& f : d.files) {
+            if (f.size == 0) continue;
+            std::ifstream src(f.diskPath, std::ios::binary);
+            if (!src.is_open()) {
+                outError = "Failed reading file for ISO: " + f.diskPath.string();
+                return false;
+            }
+            uint64_t remaining = f.size;
+            while (remaining > 0) {
+                size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, ioBuf.size()));
+                src.read(reinterpret_cast<char*>(ioBuf.data()), static_cast<std::streamsize>(chunk));
+                std::streamsize got = src.gcount();
+                if (got <= 0) break;
+                iso.write(reinterpret_cast<const char*>(ioBuf.data()), got);
+                remaining -= static_cast<uint64_t>(got);
+            }
+            size_t rem = f.size % 2048;
+            if (rem != 0) {
+                std::vector<uint8_t> pad(2048 - rem, 0);
+                iso.write(reinterpret_cast<const char*>(pad.data()), static_cast<std::streamsize>(pad.size()));
+            }
+        }
+    }
+
+    iso.flush();
+    return iso.good();
 }
 
 ToolActionResult SystemTools::CreateEmergencyMedia(const std::filesystem::path& appExeDir, const std::filesystem::path& targetPath, bool asIsoImage, bool) {
@@ -354,7 +894,20 @@ ToolActionResult SystemTools::MergeArchives(
         res.summary = "Select at least one archive to merge.";
         return res;
     }
+    if (outputArchivePath.empty()) {
+        res.summary = "Specify a valid output archive path.";
+        return res;
+    }
     std::error_code ec;
+    auto outCanon = std::filesystem::weakly_canonical(outputArchivePath, ec);
+    const std::string outKey = (outCanon.empty() ? outputArchivePath : outCanon).string();
+    for (const auto& inp : inputArchives) {
+        auto inCanon = std::filesystem::weakly_canonical(inp, ec);
+        if ((inCanon.empty() ? inp : inCanon).string() == outKey) {
+            res.summary = "Output merged archive path cannot overwrite one of the input archives.";
+            return res;
+        }
+    }
     auto stage = Platform::GetAppDataDirectory() / ("merge_stage_" + Catalog::GenerateBackupId());
     std::filesystem::create_directories(stage, ec);
 
@@ -380,12 +933,27 @@ ToolActionResult SystemTools::MergeArchives(
         if (!entry.is_regular_file(ec)) continue;
         std::string rel = std::filesystem::relative(entry.path(), stage, ec).string();
         std::replace(rel.begin(), rel.end(), '\\', '/');
+        FileEntry fe;
+        fe.relativePath = rel;
+        fe.fileSize = entry.file_size(ec);
+        fe.sha256 = CryptoHash::ComputeFileSHA256(entry.path());
+        fe.isNew = true;
+        fe.isDeleted = false;
+        fe.isModified = false;
+        manifest.totalOriginalBytes += fe.fileSize;
+        manifest.files.push_back(std::move(fe));
         files.emplace_back(rel, entry.path());
     }
+    manifest.timestampEpoch = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    manifest.isEncrypted = enableEncryption && !outputPassword.empty();
 
     ArchiveCreateOptions copts;
     copts.level = manifest.compressionLevel;
     copts.encryptionPassword = enableEncryption ? outputPassword : "";
+    if (outputArchivePath.has_parent_path()) {
+        std::filesystem::create_directories(outputArchivePath.parent_path(), ec);
+    }
     if (!Compressor::CreateArchiveEx(outputArchivePath, files, copts, manifest)) {
         std::filesystem::remove_all(stage, ec);
         res.summary = "Failed creating merged archive.";
@@ -393,6 +961,8 @@ ToolActionResult SystemTools::MergeArchives(
     }
     std::filesystem::remove_all(stage, ec);
     res.success = true;
+    res.itemsProcessed = manifest.files.size();
+    res.bytesProcessed = std::filesystem::file_size(outputArchivePath, ec);
     res.outputPath = outputArchivePath.string();
     res.summary = "Merged " + std::to_string(inputArchives.size()) + " archive(s) cleanly.";
     return res;
@@ -437,8 +1007,18 @@ ToolActionResult SystemTools::MigrateVaultDirectory(const std::filesystem::path&
     ToolActionResult res;
     std::error_code ec;
     std::filesystem::create_directories(newDir, ec);
+    bool sameDir = false;
+    if (std::filesystem::exists(oldDir, ec) && std::filesystem::exists(newDir, ec)) {
+        sameDir = std::filesystem::equivalent(oldDir, newDir, ec);
+        ec.clear();
+    }
+    if (!sameDir) {
+        auto oldCanon = std::filesystem::weakly_canonical(oldDir, ec);
+        auto newCanon = std::filesystem::weakly_canonical(newDir, ec);
+        sameDir = !oldCanon.empty() && oldCanon == newCanon;
+    }
     size_t moved = 0;
-    if (moveFiles && std::filesystem::exists(oldDir, ec)) {
+    if (!sameDir && moveFiles && std::filesystem::exists(oldDir, ec)) {
         for (const auto& e : std::filesystem::directory_iterator(oldDir, ec)) {
             auto dst = newDir / e.path().filename();
             std::filesystem::copy(e.path(), dst, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
@@ -452,7 +1032,9 @@ ToolActionResult SystemTools::MigrateVaultDirectory(const std::filesystem::path&
     res.success = true;
     res.itemsProcessed = moved;
     res.outputPath = newDir.string();
-    res.summary = "Vault path updated to " + newDir.string();
+    res.summary = sameDir
+        ? ("Vault path already points to " + newDir.string())
+        : ("Vault path updated to " + newDir.string());
     return res;
 }
 

@@ -140,47 +140,112 @@ std::vector<SystemDiskInfo> SystemImageEngine::EnumerateDisksAndPartitions() {
     int diskIdx = 0;
     std::istringstream iss(raw);
     std::string line;
+    auto pushCur = [&]() {
+        if (!cur.friendlyName.empty()) {
+            disks.push_back(std::move(cur));
+            cur = SystemDiskInfo{};
+        }
+    };
     while (std::getline(iss, line)) {
         if (line.rfind("/dev/disk", 0) == 0) {
-            if (!cur.friendlyName.empty()) disks.push_back(cur);
-            cur = SystemDiskInfo{};
+            pushCur();
             cur.diskNumber = diskIdx++;
             cur.friendlyName = line.substr(0, line.find(' '));
             cur.partitionStyle = "GPT";
             cur.busType = "APFS/NVMe";
             cur.isSystemDisk = (cur.diskNumber == 0);
             cur.isBootDisk = cur.isSystemDisk;
+            continue;
         }
+        if (cur.friendlyName.empty()) continue;
+        size_t firstNonWs = line.find_first_not_of(" \t");
+        if (firstNonWs == std::string::npos) continue;
+        std::istringstream ls(line.substr(firstNonWs));
+        std::vector<std::string> toks;
+        std::string tok;
+        while (ls >> tok) toks.push_back(tok);
+        if (toks.size() < 4 || toks[0].back() != ':') continue;
+        int partNum = 0;
+        try {
+            partNum = std::stoi(toks[0].substr(0, toks[0].size() - 1));
+        } catch (...) {
+            continue;
+        }
+        if (partNum <= 0) continue;
+        const std::string& ident = toks.back();
+        if (ident.rfind("disk", 0) != 0) continue;
+        std::string typeLower = toks[1];
+        std::transform(typeLower.begin(), typeLower.end(), typeLower.begin(), ::tolower);
+
+        SystemPartitionInfo p;
+        p.diskNumber = cur.diskNumber;
+        p.partitionNumber = partNum;
+        p.volumeGuidPath = "/dev/" + ident;
+        p.volumeLabel = toks.size() >= 3 ? toks[2] : "";
+        if (typeLower == "efi") {
+            p.fileSystem = "FAT32";
+            p.role = "EFI";
+            p.isSystem = true;
+            p.isHidden = true;
+        } else if (typeLower.find("boot") != std::string::npos || p.volumeLabel == "Recovery") {
+            p.fileSystem = "APFS";
+            p.role = "Recovery";
+            p.isHidden = true;
+        } else if (typeLower.find("apfs") != std::string::npos || typeLower.find("hfs") != std::string::npos) {
+            p.fileSystem = (typeLower.find("hfs") != std::string::npos) ? "HFS+" : "APFS";
+            p.role = (p.volumeLabel == "VM" || p.volumeLabel == "Preboot") ? "Recovery" : "OS";
+            p.isBoot = (p.role == "OS");
+            p.isSystem = (p.role == "OS");
+        } else {
+            p.fileSystem = toks[1];
+            p.role = "Data";
+        }
+        cur.partitions.push_back(std::move(p));
     }
-    if (!cur.friendlyName.empty()) disks.push_back(cur);
+    pushCur();
 #else
+    auto jsonStr = [](const nlohmann::json& obj, const char* key, const char* fallback = "") -> std::string {
+        auto it = obj.find(key);
+        if (it == obj.end() || !it->is_string()) return fallback;
+        return it->get<std::string>();
+    };
+    auto jsonU64 = [](const nlohmann::json& obj, const char* key) -> uint64_t {
+        auto it = obj.find(key);
+        if (it == obj.end() || it->is_null()) return 0;
+        if (it->is_number_unsigned()) return it->get<uint64_t>();
+        if (it->is_number_integer()) return static_cast<uint64_t>(std::max<int64_t>(0, it->get<int64_t>()));
+        if (it->is_string()) {
+            try { return std::stoull(it->get<std::string>()); } catch (...) { return 0; }
+        }
+        return 0;
+    };
     std::string raw = RunCmdCapture("lsblk -b -J -o NAME,KNAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL,LABEL,PTTYPE 2>/dev/null");
     if (!raw.empty()) {
         auto j = nlohmann::json::parse(raw, nullptr, false);
         if (j.is_object() && j.contains("blockdevices") && j["blockdevices"].is_array()) {
             int diskIdx = 0;
             for (const auto& d : j["blockdevices"]) {
-                if (d.value("type", "") != "disk") continue;
+                if (jsonStr(d, "type") != "disk") continue;
                 SystemDiskInfo info;
                 info.diskNumber = diskIdx++;
-                std::string kname = d.value("kname", d.value("name", ""));
-                std::string model = d.value("model", "");
+                std::string kname = jsonStr(d, "kname", jsonStr(d, "name").c_str());
+                std::string model = jsonStr(d, "model");
                 info.friendlyName = model.empty() ? ("/dev/" + kname) : (model + " (/dev/" + kname + ")");
-                std::string pt = d.value("pttype", "GPT");
+                std::string pt = jsonStr(d, "pttype", "GPT");
                 std::transform(pt.begin(), pt.end(), pt.begin(), ::toupper);
                 info.partitionStyle = pt.empty() ? "GPT" : pt;
-                info.sizeBytes = d.contains("size") && d["size"].is_number() ? d["size"].get<uint64_t>() : 0;
+                info.sizeBytes = jsonU64(d, "size");
                 if (d.contains("children") && d["children"].is_array()) {
                     int pIdx = 1;
                     for (const auto& c : d["children"]) {
                         SystemPartitionInfo p;
                         p.diskNumber = info.diskNumber;
                         p.partitionNumber = pIdx++;
-                        p.volumeGuidPath = "/dev/" + c.value("kname", c.value("name", ""));
-                        p.driveLetter = c.value("mountpoint", "").empty() ? "" : c.value("mountpoint", "");
-                        p.volumeLabel = c.value("label", "");
-                        p.fileSystem = c.value("fstype", "");
-                        p.sizeBytes = c.contains("size") && c["size"].is_number() ? c["size"].get<uint64_t>() : 0;
+                        p.volumeGuidPath = "/dev/" + jsonStr(c, "kname", jsonStr(c, "name").c_str());
+                        p.driveLetter = jsonStr(c, "mountpoint");
+                        p.volumeLabel = jsonStr(c, "label");
+                        p.fileSystem = jsonStr(c, "fstype");
+                        p.sizeBytes = jsonU64(c, "size");
                         p.isBoot = (p.driveLetter == "/" || p.driveLetter == "/boot");
                         p.isSystem = (p.driveLetter == "/" || p.driveLetter == "/boot/efi");
                         p.isHidden = p.driveLetter.empty();
@@ -191,6 +256,24 @@ std::vector<SystemDiskInfo> SystemImageEngine::EnumerateDisksAndPartitions() {
                         }
                         info.partitions.push_back(std::move(p));
                     }
+                } else {
+                    SystemPartitionInfo p;
+                    p.diskNumber = info.diskNumber;
+                    p.partitionNumber = 1;
+                    p.volumeGuidPath = "/dev/" + kname;
+                    p.driveLetter = jsonStr(d, "mountpoint");
+                    p.volumeLabel = jsonStr(d, "label");
+                    p.fileSystem = jsonStr(d, "fstype");
+                    p.sizeBytes = info.sizeBytes;
+                    p.isBoot = (p.driveLetter == "/" || p.driveLetter == "/boot");
+                    p.isSystem = (p.driveLetter == "/" || p.driveLetter == "/boot/efi");
+                    p.isHidden = p.driveLetter.empty();
+                    p.role = DetectPartitionRole(p);
+                    if (p.isSystem) {
+                        info.isSystemDisk = true;
+                        info.isBootDisk = true;
+                    }
+                    info.partitions.push_back(std::move(p));
                 }
                 disks.push_back(std::move(info));
             }
@@ -221,6 +304,26 @@ SystemBackupPlan SystemImageEngine::BuildSystemBackupPlan() {
     }
     if (plan.osDisk.friendlyName.empty() && !disks.empty()) {
         plan.osDisk = disks.front();
+    }
+    if (plan.systemPartitions.empty() && !plan.osDisk.friendlyName.empty()) {
+        if (!plan.osDisk.partitions.empty()) {
+            plan.systemPartitions = plan.osDisk.partitions;
+        } else {
+            SystemPartitionInfo fallback;
+            fallback.diskNumber = plan.osDisk.diskNumber;
+            fallback.partitionNumber = 1;
+            fallback.volumeGuidPath = plan.osDisk.friendlyName;
+            fallback.fileSystem = "RAW";
+            fallback.role = "OS";
+            fallback.sizeBytes = plan.osDisk.sizeBytes;
+            fallback.isBoot = true;
+            fallback.isSystem = true;
+            plan.systemPartitions.push_back(fallback);
+        }
+        for (const auto& p : plan.systemPartitions) {
+            plan.totalRawBytes += p.sizeBytes;
+            plan.estimatedUsedBytes += p.usedBytes > 0 ? p.usedBytes : p.sizeBytes;
+        }
     }
     plan.success = !plan.osDisk.friendlyName.empty();
     if (!plan.success) {
@@ -364,7 +467,14 @@ bool SystemImageEngine::CreateImageFromSources(
         out.write(reinterpret_cast<const char*>(index.data()), static_cast<std::streamsize>(hdr.blockIndexLength));
     }
 
-    nlohmann::json mj = nlohmann::json::parse(ManifestToJson(metaTemplate));
+    SystemImageManifestInfo finalMeta = metaTemplate;
+    finalMeta.partitions.clear();
+    finalMeta.partitions.reserve(sources.size());
+    for (const auto& src : sources) {
+        finalMeta.partitions.push_back(src.info);
+    }
+    if (finalMeta.hasVssSnapshot) hdr.flags |= PDSYS_FLAG_HAS_VSS;
+    nlohmann::json mj = nlohmann::json::parse(ManifestToJson(finalMeta));
     mj["blockCount"] = hdr.blockCount;
     mj["totalRawBytes"] = totalRaw;
     mj["totalStoredBytes"] = totalStored;

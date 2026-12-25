@@ -288,11 +288,26 @@ static void RunCoreTests(const std::filesystem::path& testRoot, const std::files
 
     // 9. Test Shell Association Registration
     std::cout << "[TEST 9] Testing Shell File Association ('Preserve Data Backup file')...\n";
+#ifdef __APPLE__
+    {
+        const bool hasInstalledBundle = !ShellAssociation::FindInstalledAppExecutable().empty();
+        bool regSuccess = ShellAssociation::RegisterFileType();
+        bool isReg = ShellAssociation::IsFileTypeRegistered();
+        assert(regSuccess == hasInstalledBundle);
+        assert(isReg == hasInstalledBundle);
+        if (hasInstalledBundle) {
+            std::cout << " -> macOS app bundle association verified (.pdi)\n";
+        } else {
+            std::cout << " -> Skipped macOS runtime registration check (declared via Info.plist; no installed .app bundle on CI runner)\n";
+        }
+    }
+#else
     bool regSuccess = ShellAssociation::RegisterFileType();
     assert(regSuccess);
     bool isReg = ShellAssociation::IsFileTypeRegistered();
     assert(isReg);
-    std::cout << " -> Windows Shell Registry Association registered and verified: 'Preserve Data Backup file' (.pdi)\n";
+    std::cout << " -> Shell File Association registered and verified: 'Preserve Data Backup file' (.pdi)\n";
+#endif
 
     // 10. Test FormatFilter BCJ 25-bit Bijective Filter on boundary bytes
     std::cout << "[TEST 10] Testing FormatFilter BCJ 25-bit bijective transform round-trip...\n";
@@ -1089,18 +1104,22 @@ static void RunSystemToolsTests(const std::filesystem::path& testRoot) {
         auto netAdapters = SystemTools::GetNetworkAdapters();
         assert(!netAdapters.empty());
         auto vssSt = SystemTools::QueryVssStatus(false);
-        assert(vssSt.services.size() >= 4);
         auto wmiSt = SystemTools::QueryWmiStatus();
+#ifdef _WIN32
+        assert(vssSt.services.size() >= 4);
         assert(!wmiSt.service.serviceName.empty());
+#else
+        assert(!vssSt.rawOutput.empty());
+        assert(!wmiSt.rawOutput.empty());
+#endif
 
-        // F. Mount/Unmount Virtual Drive, Vault Same-Dir Safety, Quote-Safe PS Runner, Log Export
+        // F. Mount/Unmount Virtual Drive, Vault Same-Dir Safety, Quote-Safe Script Runner, Log Export
         {
             ToolActionResult mntRes = SystemTools::MountArchive(pdiA, "", "");
             assert(mntRes.success);
             assert(!mntRes.outputPath.empty());
-            std::string rootWithSlash = mntRes.outputPath;
-            if (rootWithSlash.back() != '\\') rootWithSlash.push_back('\\');
-            std::ifstream mfs(rootWithSlash + "alpha.txt", std::ios::binary);
+            std::filesystem::path mountedAlpha = std::filesystem::path(mntRes.outputPath) / "alpha.txt";
+            std::ifstream mfs(mountedAlpha, std::ios::binary);
             std::string mContent((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
             mfs.close();
             assert(mContent == "ALPHA_V1");
@@ -1112,7 +1131,11 @@ static void RunSystemToolsTests(const std::filesystem::path& testRoot) {
 
         {
             std::string prevDest = AppSettings::Instance().Get().defaultDestinationDirectory;
+#ifdef _WIN32
             std::filesystem::path sameVaultVariant = testRoot / "Merge_Vault/";
+#else
+            std::filesystem::path sameVaultVariant = testRoot / "merge_vault/";
+#endif
             assert(std::filesystem::exists(pdiA));
             ToolActionResult migRes = SystemTools::MigrateVaultDirectory(mVault, sameVaultVariant, true);
             assert(migRes.success);
@@ -1122,7 +1145,11 @@ static void RunSystemToolsTests(const std::filesystem::path& testRoot) {
         }
 
         {
+#ifdef _WIN32
             ToolActionResult qCmd = SystemTools::RunCommandScript(L"Write-Output \"QUOTE_TEST_OK\"", false, 15000);
+#else
+            ToolActionResult qCmd = SystemTools::RunCommandScript(L"printf '%s\\n' \"QUOTE_TEST_OK\"", false, 15000);
+#endif
             assert(qCmd.success);
             assert(qCmd.consoleOutput.find("QUOTE_TEST_OK") != std::string::npos);
         }
@@ -1157,32 +1184,24 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
         }
 
         std::string pxeErr;
+#ifndef _WIN32
+        assert(!SystemTools::Instance().StartPxeServer("127.0.0.1", 0, 0, true, pxeRoot, "boot/x64/test_boot.efi", pxeErr));
+        assert(!pxeErr.empty());
+        std::cout << " -> POSIX PXE guard verified (" << pxeErr << ")\n";
+        return;
+#else
         assert(SystemTools::Instance().StartPxeServer("127.0.0.1", 0, 0, true, pxeRoot, "boot\\x64\\test_boot.efi", pxeErr));
         PxeServerStatus pSt = SystemTools::Instance().GetPxeStatus();
         assert(pSt.running && pSt.tftpPort > 0 && pSt.dhcpPort > 0);
 
-#ifdef _WIN32
         using TestSock = SOCKET;
         constexpr TestSock kBadSock = INVALID_SOCKET;
         using TestSockLen = int;
         auto closeTestSock = [](TestSock s) { closesocket(s); };
-#else
-        using TestSock = int;
-        constexpr TestSock kBadSock = -1;
-        using TestSockLen = socklen_t;
-        auto closeTestSock = [](TestSock s) { close(s); };
-#endif
         TestSock cliSock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         assert(cliSock != kBadSock);
-#ifdef _WIN32
         DWORD rcvTmo = 3000;
         setsockopt(cliSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTmo), sizeof(rcvTmo));
-#else
-        struct timeval rcvTmo{};
-        rcvTmo.tv_sec = 3;
-        rcvTmo.tv_usec = 0;
-        setsockopt(cliSock, SOL_SOCKET, SO_RCVTIMEO, &rcvTmo, sizeof(rcvTmo));
-#endif
 
         // 1) ProxyDHCP handshake
         std::vector<uint8_t> discover(300, 0);
@@ -1264,6 +1283,7 @@ static void RunPxeTests(const std::filesystem::path& testRoot) {
         assert(finalPxe.bytesServed == expectedBoot.size());
         assert(finalPxe.dhcpOffers >= 1);
         std::cout << " -> Live UDP TFTP (1800B 4-block download) + ProxyDHCP + traversal guard passed!\n";
+#endif
     }
 }
 
@@ -1386,7 +1406,11 @@ static void RunHardeningTests(const std::filesystem::path& testRoot) {
     PDS_CHECK(TaskScheduler::UnprotectSecret("").empty());
     const std::string plain = "S3cr3t!P@ss_2026_UTF8_हिंदी";
     const std::string sealed = TaskScheduler::ProtectSecret(plain);
+#ifdef _WIN32
     PDS_CHECK(sealed.rfind("dpapi:", 0) == 0);
+#else
+    PDS_CHECK(sealed.rfind("pdsenc:", 0) == 0);
+#endif
     PDS_CHECK(sealed.find(plain) == std::string::npos);
     PDS_CHECK(TaskScheduler::ProtectSecret(sealed) == sealed); // idempotent
     PDS_CHECK(TaskScheduler::UnprotectSecret(sealed) == plain);

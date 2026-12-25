@@ -114,6 +114,9 @@ std::string LoadOrCreateLocalKeyHex() {
     if (RAND_bytes(raw, sizeof(raw)) != 1) return {};
     std::string hex = CryptoHash::BytesToHex(raw, sizeof(raw));
     Platform::SecureZero(raw, sizeof(raw));
+    if (keyPath.has_parent_path()) {
+        std::filesystem::create_directories(keyPath.parent_path(), ec);
+    }
     int fd = ::open(keyPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
         if (::write(fd, hex.data(), hex.size()) < 0) {}
