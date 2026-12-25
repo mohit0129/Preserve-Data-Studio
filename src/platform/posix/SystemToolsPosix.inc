@@ -8,6 +8,7 @@
 #include "../../engine/CryptoHash.hpp"
 #include "../../engine/ExtData.hpp"
 #include "../../engine/PlatformCompat.hpp"
+#include "../../engine/SystemImageEngine.hpp"
 #include "../../engine/TaskScheduler.hpp"
 
 #include "../../../third_party/json/json.hpp"
