@@ -289,8 +289,6 @@ jobs:
 
   build-linux:
     name: Build & Test (Linux x64)
-    needs: build-and-test
-    if: always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped')
     runs-on: ubuntu-latest
 
     steps:
@@ -323,8 +321,18 @@ jobs:
 
       - name: Package Linux tar.gz artifact
         run: |
-          VER="${{ needs.build-and-test.outputs.build_version }}"
-          if [ -z "$VER" ]; then VER="dev"; fi
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${{ github.ref_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
+            VER="${{ inputs.release_tag }}"
+          else
+            RAW_VER=$(python3 -c "import json; d=json.load(open('app_info/ExtData.json')); print((d.get('shortVersion') or d.get('appVersion') or '').strip())" 2>/dev/null || true)
+            if [ -n "$RAW_VER" ]; then
+              VER="v${RAW_VER#v}"
+            else
+              VER="ci-${GITHUB_SHA:0:7}"
+            fi
+          fi
           mkdir -p dist/linux
           OUT="PreserveDataStudio-${VER}-linux-x64.tar.gz"
           tar -czf "dist/linux/${OUT}" -C flutter_ui/build/linux/x64/release/bundle .
@@ -339,8 +347,6 @@ jobs:
 
   build-macos:
     name: Build & Test (macOS)
-    needs: build-and-test
-    if: always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped')
     runs-on: macos-15-intel
 
     steps:
@@ -373,8 +379,18 @@ jobs:
 
       - name: Bundle native engine into .app & create DMG
         run: |
-          VER="${{ needs.build-and-test.outputs.build_version }}"
-          if [ -z "$VER" ]; then VER="dev"; fi
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${{ github.ref_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
+            VER="${{ inputs.release_tag }}"
+          else
+            RAW_VER=$(python3 -c "import json; d=json.load(open('app_info/ExtData.json')); print((d.get('shortVersion') or d.get('appVersion') or '').strip())" 2>/dev/null || true)
+            if [ -n "$RAW_VER" ]; then
+              VER="v${RAW_VER#v}"
+            else
+              VER="ci-${GITHUB_SHA:0:7}"
+            fi
+          fi
           APP_DIR="flutter_ui/build/macos/Build/Products/Release/preserve_data_studio.app"
           mkdir -p "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/MacOS" dist/macos
           cp build/macos/libpreserve_engine.dylib "$APP_DIR/Contents/Frameworks/"
